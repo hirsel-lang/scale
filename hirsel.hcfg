@@ -1,0 +1,24 @@
+pkg_v1.Package(
+    name: "hirsel.ai/scale",
+    version: "1.0.0",
+    min_hirsel: "0.5.1",
+    description: Some("Bounded SCALE codecs, portable type information and static codec generation."),
+    charge: ChargeV1,
+    sources: [
+        ("src/scale.hirsel", "scale"),
+        ("src/scale_info.hirsel", "scale_info"),
+        ("src/scale_gen.hirsel", "scale_gen"),
+    ],
+    dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
+    tests: Some(Tests(
+        sources: [
+            ("tests/wire.hirsel", "wire"),
+            ("tests/schema.hirsel", "schema"),
+            ("tests/generated.hirsel", "generated"),
+            ("tests/metadata.hirsel", "metadata"),
+        ],
+        root_limit: Some(16777216),
+        grants: [],
+        runs: [],
+    )),
+)

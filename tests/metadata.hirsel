@@ -1,0 +1,217 @@
+fn graph() -> scale_info.Registry {
+    result.unwrap(scale_info.decode(schema.portable(), scale.limits()))
+}
+
+fn ignore(e: scale_info.Event, raw: Bytes) {}
+
+@test
+fn portable_registry() {
+    let g = graph()
+    let nodes = scale_info.types(g)
+    assert(list.len(nodes) == 14)
+    assert(nodes[1].path[0] == "List")
+    assert(nodes[1].params[0].name == "T")
+    assert(nodes[1].params[0].id == Some(0))
+    let Variants(arms) = nodes[1].shape else {
+        fail("variants")
+    }
+    assert(arms[1].index == 42)
+    assert(arms[1].name == "More")
+    assert(arms[1].fields[0].name == Some("x"))
+    assert(arms[1].fields[0].type_name == Some("u8"))
+    assert(nodes[5].docs[0] == "A")
+    let mut input = schema.portable()
+    let size = list.len(input)
+    list.push(mut input, 99)
+    let (_, n) = result.unwrap(scale_info.decode_prefix(input, scale.limits()))
+    assert(n == size)
+    assert(result.err(scale_info.decode(input, scale.limits())) == Some(Trailing(size)))
+    assert(
+        result.err(scale_info.decode(list.slice(input, 0, size - 1), scale.limits()))
+            == Some(Truncated),
+    )
+}
+
+@test
+fn malformed_graphs() {
+    let cap = scale.limits()
+    assert(result.err(scale_info.decode([4, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0], cap)) == Some(Cycle))
+    assert(result.err(scale_info.decode([4, 0, 0, 0, 6, 0, 0], cap)) == Some(Cycle))
+    assert(
+        result.err(scale_info.decode([8, 0, 0, 0, 4, 4, 4, 0, 4, 0, 0, 3, 1, 0, 0, 0, 0, 0], cap))
+            == Some(Cycle),
+    )
+    assert(result.err(scale_info.decode([4, 0, 0, 0, 2, 4, 0], cap)) == Some(BadType))
+    assert(result.err(scale_info.decode([4, 4, 0, 0, 5, 0, 0], cap)) == Some(BadType))
+    assert(result.err(scale_info.decode([4, 0, 0, 0, 5, 15, 0], cap)) == Some(BadType))
+    assert(
+        result.err(scale_info.decode([4, 0, 0, 0, 1, 8, 0, 0, 1, 0, 0, 0, 1, 0, 0], cap))
+            == Some(BadType),
+    )
+    assert(
+        result
+            .err(scale_info.decode(
+            [4, 0, 0, 0, 4, 0, 0],
+            scale.Limits(bytes_max: 7, items: 1, depth: 2),
+        ))
+            == Some(ItemLimit),
+    )
+    assert(
+        result
+            .err(scale_info.decode(
+            schema.portable(),
+            scale.Limits(bytes_max: 1000, items: 100, depth: 3),
+        ))
+            == Some(DepthLimit),
+    )
+}
+
+@test
+fn recursive_values() {
+    let g = graph()
+    let cap = scale.Limits(bytes_max: 5, items: 5, depth: 3)
+    let data: Bytes = [42, 7, 42, 8, 0]
+    let mut seen: Bytes = list.new()
+    result.unwrap(scale_info.walk(
+        g,
+        1,
+        data,
+        cap,
+        fn(e, raw) {
+            if e.id == 0 {
+                list.push(mut seen, result.unwrap(scale.decode(raw, cap, scale.tag)))
+            }
+            if e.id == 1 && e.depth == 1 {
+                assert(e.tag == Some(42))
+            }
+            assert(e.end - e.start == list.len(raw))
+        },
+    ))
+    assert(seen == [7, 8])
+    assert(scale_info.walk(g, 1, [42, 7, 42, 8], cap, ignore) == Error(Truncated))
+    assert(scale_info.walk(g, 1, [42, 7, 0, 8], cap, ignore) == Error(Trailing(3)))
+    assert(scale_info.walk(g, 1, [3, 7], cap, ignore) == Error(Invalid))
+    assert(
+        scale_info.walk(g, 1, data, scale.Limits(bytes_max: 4, items: 5, depth: 3), ignore)
+            == Error(ByteLimit),
+    )
+    assert(
+        scale_info.walk(g, 1, data, scale.Limits(bytes_max: 5, items: 4, depth: 3), ignore)
+            == Error(ItemLimit),
+    )
+    assert(
+        scale_info.walk(g, 1, data, scale.Limits(bytes_max: 5, items: 5, depth: 2), ignore)
+            == Error(DepthLimit),
+    )
+    assert(
+        scale_info.inspect(
+            g,
+            1,
+            [42, 7, 99],
+            cap,
+            fn(e, raw) -> bool {
+                e.id != 0
+            },
+        )
+            == Ok(Stopped(2)),
+    )
+}
+
+@test
+fn recursive_tree() {
+    let cap = scale.limits()
+    let g = result.unwrap(scale_info.decode([4, 0, 0, 0, 2, 0, 0], cap))
+    assert(scale_info.walk(g, 0, [8, 4, 0, 0], cap, ignore) == Ok(()))
+    assert(scale_info.walk(g, 0, [8, 4, 0], cap, ignore) == Error(Truncated))
+    let empty = result.unwrap(scale_info.decode([4, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0], cap))
+    assert(scale_info.walk(empty, 0, [], cap, ignore) == Ok(()))
+    let units = result.unwrap(scale_info.decode([8, 0, 0, 0, 4, 0, 0, 4, 0, 0, 2, 0, 0], cap))
+    assert(scale_info.walk(units, 1, [3, 0, 0, 0, 64], cap, ignore) == Error(ItemLimit))
+}
+
+@test
+fn generated_round_trip() {
+    let cap = scale.limits()
+    let data: Bytes = [99, 8, 42, 7, 42, 8, 0, 0, 10, 11]
+    let x = result.unwrap(scale.decode(data, cap, generated.read_5))
+    assert(x.f0.value == 99)
+    assert(list.len(x.f1.f0.value) == 2)
+    assert(x.f1.f1.value[1].value == 11)
+    assert(scale.size(x, cap, generated.write_5) == Ok(10))
+    assert(scale_info.walk(graph(), 5, data, cap, ignore) == Ok(()))
+    assert(scale.encode(x, cap, generated.write_5) == Ok(data))
+    assert(result.err(scale.decode([99], cap, generated.read_1)) == Some(Invalid))
+    assert(result.err(scale.decode([0, 7], cap, generated.read_1)) == Some(Trailing(1)))
+    assert(
+        result
+            .err(scale.decode(
+            [42, 7, 0],
+            scale.Limits(bytes_max: 3, items: 3, depth: 1),
+            generated.read_1,
+        ))
+            == Some(DepthLimit),
+    )
+    assert(scale.encode(generated.Type3(value: []), cap, generated.write_3) == Error(Invalid))
+}
+
+@test
+fn static_and_dynamic_scalars() {
+    let g = graph()
+    let cap = scale.limits()
+    assert(scale_info.walk(g, 6, [1, 4], cap, ignore) == Error(Overflow))
+    assert(scale_info.walk(g, 6, [1, 0], cap, ignore) == Error(NonCanonical))
+    assert(scale_info.walk(g, 10, [4, 255], cap, ignore) == Error(Invalid))
+    assert(scale_info.walk(g, 11, [2], cap, ignore) == Error(Invalid))
+    assert(scale_info.walk(g, 12, [0, 216, 0, 0], cap, ignore) == Error(Invalid))
+    let x = result.unwrap(scale.decode([253, 3], cap, generated.read_6))
+    assert(x.value == [255])
+    assert(scale.encode(x, cap, generated.write_6) == Ok([253, 3]))
+    let negative = result
+        .unwrap(scale.decode([254, 255, 255, 255, 255, 255, 255, 255], cap, generated.read_9))
+    assert(negative.value == -2)
+    assert(
+        scale.encode(negative, cap, generated.write_9)
+            == Ok([254, 255, 255, 255, 255, 255, 255, 255]),
+    )
+    let s = result.unwrap(scale.decode([8, 195, 169], cap, generated.read_10))
+    assert(s.value == "é")
+    assert(scale.encode(s, cap, generated.write_10) == Ok([8, 195, 169]))
+}
+
+@test
+fn bit_sequences() {
+    let cap = scale.limits()
+    let g = graph()
+    let a = result.unwrap(scale.decode([20, 13], cap, generated.read_8))
+    let b = result.unwrap(scale.decode([20, 176], cap, generated.read_8))
+    let expected: List[bool] = [true, false, true, true, false]
+    for i in 0u64 .. 5 {
+        assert(scale.bit(a.value, 1, false, i) == Ok(expected[i]))
+        assert(scale.bit(b.value, 1, true, i) == Ok(expected[i]))
+    }
+    assert(scale.encode(a, cap, generated.write_8) == Ok([20, 13]))
+    assert(scale_info.walk(g, 8, [20, 13], cap, ignore) == Ok(()))
+    assert(scale_info.walk(g, 8, [2, 0, 0, 128], cap, ignore) == Error(Overflow))
+}
+
+@test
+fn sparse_index() {
+    let cap = scale.limits()
+    let g = result
+        .unwrap(scale_info.decode(
+        [8, 0, 0, 0, 5, 3, 0, 4, 0, 0, 1, 4, 12, 70, 111, 111, 4, 0, 0, 0, 0, 42, 0, 0],
+        cap,
+    ))
+    assert(scale_info.walk(g, 1, [42, 7], cap, ignore) == Ok(()))
+    assert(scale_info.walk(g, 1, [0, 7], cap, ignore) == Error(Invalid))
+}
+
+@test
+fn offline_source() {
+    let text = result.unwrap(schema.main())
+    let code = string.as_bytes(text)
+    assert(std.list.find_slice(code, b"pub fn read_5") != None)
+    assert(std.list.find_slice(code, b"pub fn write_5") != None)
+    assert(std.list.find_slice(code, b"scale_info") == None)
+    assert(std.list.find_slice(code, b"Registry") == None)
+}

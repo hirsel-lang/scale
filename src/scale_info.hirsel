@@ -1,0 +1,415 @@
+pub type Field {
+    name: Option[String],
+    id: u64,
+    type_name: Option[String],
+    docs: List[String]
+}
+
+pub type Variant {
+    name: String,
+    fields: List[Field],
+    index: u8,
+    docs: List[String]
+}
+
+pub type Shape =
+    Composite(List[Field])
+    | Variants(List[Variant])
+    | Sequence(u64)
+    | Array(u64, u64)
+    | Tuple(List[Field])
+    | Primitive(u8)
+    | Compact(u64)
+    | BitSequence(u64, u64)
+
+pub type Parameter {
+    name: String,
+    id: Option[u64]
+}
+
+pub type Node {
+    id: u64,
+    path: List[String],
+    params: List[Parameter],
+    shape: Shape,
+    docs: List[String]
+}
+
+pub opaque type Registry {
+    nodes: List[Node]
+}
+
+pub fn types(g: Registry) -> View[List[Node]] in g {
+    view g.nodes
+}
+
+fn strings(mut r: scale.Reader) -> Result[List[String], scale.Error] {
+    scale.sequence(mut r, scale.text)
+}
+
+fn maybe_name(mut r: scale.Reader) -> Result[Option[String], scale.Error] {
+    scale.optional(mut r, scale.text)
+}
+
+fn parameter(mut r: scale.Reader) -> Result[Parameter, scale.Error] {
+    Ok(Parameter(name: scale.text(mut r)?, id: scale.optional(mut r, scale.count)?))
+}
+
+fn field(mut r: scale.Reader) -> Result[Field, scale.Error] {
+    Ok(Field(
+        name: maybe_name(mut r)?,
+        id: scale.count(mut r)?,
+        type_name: maybe_name(mut r)?,
+        docs: strings(mut r)?,
+    ))
+}
+
+fn component(mut r: scale.Reader) -> Result[Field, scale.Error] {
+    Ok(Field(name: None, id: scale.count(mut r)?, type_name: None, docs: []))
+}
+
+fn variant(mut r: scale.Reader) -> Result[Variant, scale.Error] {
+    Ok(Variant(
+        name: scale.text(mut r)?,
+        fields: scale.sequence(mut r, field)?,
+        index: scale.tag(mut r)?,
+        docs: strings(mut r)?,
+    ))
+}
+
+fn definition(mut r: scale.Reader) -> Result[Shape, scale.Error] {
+    match scale.tag(mut r)? {
+        0 => Ok(Composite(scale.sequence(mut r, field)?)),
+        1 => Ok(Variants(scale.sequence(mut r, variant)?)),
+        2 => Ok(Sequence(scale.count(mut r)?)),
+        3 => {
+            let n: u32 = scale.integer(mut r)?
+            Ok(Array(int.widen(n), scale.count(mut r)?))
+        },
+        4 => Ok(Tuple(scale.sequence(mut r, component)?)),
+        5 => Ok(Primitive(scale.tag(mut r)?)),
+        6 => Ok(Compact(scale.count(mut r)?)),
+        7 => Ok(BitSequence(scale.count(mut r)?, scale.count(mut r)?)),
+        _ => Error(BadType),
+    }
+}
+
+fn node(mut r: scale.Reader) -> Result[Node, scale.Error] {
+    Ok(Node(
+        id: scale.count(mut r)?,
+        path: strings(mut r)?,
+        params: scale.sequence(mut r, parameter)?,
+        shape: definition(mut r)?,
+        docs: strings(mut r)?,
+    ))
+}
+
+fn registry(mut r: scale.Reader) -> Result[Registry, scale.Error] {
+    validate(scale.sequence(mut r, node)?)
+}
+
+pub fn decode(input: Bytes, cap: scale.Limits) -> Result[Registry, scale.Error] {
+    scale.decode(input, cap, registry)
+}
+
+pub fn decode_prefix(input: Bytes, cap: scale.Limits) -> Result[(Registry, u64), scale.Error] {
+    scale.decode_prefix(input, cap, registry)
+}
+
+pub fn unsigned_width(nodes: List[Node], id: u64) -> Result[u64, scale.Error] {
+    if id >= list.len(nodes) {
+        return Error(BadType)
+    }
+    if let Primitive(code) = nodes[id].shape {
+        if code >= 3 && code <= 8 {
+            return Ok(1u64 << int.widen(code - 3))
+        }
+    }
+    Error(BadType)
+}
+
+fn edge(mut incoming: List[u64], id: u64, guarded: bool) -> Result[(), scale.Error] {
+    if id >= list.len(incoming) {
+        return Error(BadType)
+    }
+    if !guarded {
+        incoming[id] += 1
+    }
+    Ok(())
+}
+
+fn edges(mut incoming: List[u64], fields: List[Field], guarded: bool) -> Result[(), scale.Error] {
+    for f in fields {
+        edge(mut incoming, f.id, guarded)?
+    }
+    Ok(())
+}
+
+fn check_node(nodes: List[Node], i: u64, mut incoming: List[u64]) -> Result[(), scale.Error] {
+    if nodes[i].id != i {
+        return Error(BadType)
+    }
+    for p in nodes[i].params {
+        if let Some(id) = p.id {
+            edge(mut incoming, id, true)?
+        }
+    }
+    match nodes[i].shape {
+        Composite(fields) => edges(mut incoming, fields, false),
+        Tuple(fields) => edges(mut incoming, fields, false),
+        Variants(arms) => {
+            let mut used: Inline[bool, 256] = [false; 256]
+            for arm in arms {
+                let k: u64 = int.widen(arm.index)
+                if used[k] {
+                    return Error(BadType)
+                }
+                used[k] = true
+                edges(mut incoming, arm.fields, true)?
+            }
+            Ok(())
+        },
+        Sequence(id) => edge(mut incoming, id, true),
+        Array(n, id) => {
+            if n > 4294967295 {
+                return Error(BadType)
+            }
+            edge(mut incoming, id, n == 0)
+        },
+        Primitive(code) => if code <= 14 {
+            Ok(())
+        } else {
+            Error(BadType)
+        },
+        Compact(id) => edge(mut incoming, id, false),
+        BitSequence(store, order) => {
+            if unsigned_width(nodes, store)? > 8 {
+                return Error(BadType)
+            }
+            edge(mut incoming, order, true)
+        },
+    }
+}
+
+fn release(mut incoming: List[u64], mut ready: List[u64], id: u64) {
+    incoming[id] -= 1
+    if incoming[id] == 0 {
+        list.push(mut ready, id)
+    }
+}
+
+pub fn validate(take nodes: List[Node]) -> Result[Registry, scale.Error] {
+    let n = list.len(nodes)
+    let mut incoming: List[u64] = list.new()
+    list.fill(mut incoming, n, 0)
+    for i in 0u64 .. n {
+        check_node(nodes, i, mut incoming)?
+    }
+    // Tags and lengths consume input before descent. Only unguarded edges must form a DAG.
+    let mut ready: List[u64] = list.new()
+    for i in 0u64 .. n {
+        if incoming[i] == 0 {
+            list.push(mut ready, i)
+        }
+    }
+    let mut seen = 0u64
+    while seen < list.len(ready) {
+        let i = ready[seen]
+        seen += 1
+        match nodes[i].shape {
+            Composite(fields) => for f in fields {
+                release(mut incoming, mut ready, f.id)
+            },
+            Tuple(fields) => for f in fields {
+                release(mut incoming, mut ready, f.id)
+            },
+            Array(count, id) => if count > 0 {
+                release(mut incoming, mut ready, id)
+            },
+            Compact(id) => release(mut incoming, mut ready, id),
+            _ => (),
+        }
+    }
+    if seen != n {
+        return Error(Cycle)
+    }
+    for t in nodes {
+        if let Compact(id) = t.shape {
+            let _ = unsigned_width(nodes, id)?
+        }
+    }
+    Ok(Registry(nodes: take nodes))
+}
+
+pub type Event {
+    id: u64,
+    ordinal: u64,
+    depth: u64,
+    start: u64,
+    end: u64,
+    tag: Option[u8]
+}
+
+type Frame {
+    id: u64,
+    ordinal: u64,
+    start: u64,
+    arm: u64,
+    tag: Option[u8],
+    next: u64,
+    count: u64
+}
+
+fn scalar(mut r: scale.Reader, code: u8) -> Result[(), scale.Error] {
+    match code {
+        0 => {
+            let _ = scale.boolean(mut r)?
+        },
+        1 => {
+            let _ = scale.character(mut r)?
+        },
+        2 => {
+            let n = scale.count(mut r)?
+            let data = scale.span(mut r, n)?
+            if let None = string.view_utf8(data) {
+                return Error(Invalid)
+            }
+        },
+        _ => {
+            let width = 1u64 << int.widen((code - 3) % 6)
+            let _ = scale.span(mut r, width)?
+        },
+    }
+    Ok(())
+}
+
+fn open(
+    mut r: scale.Reader,
+    nodes: List[Node],
+    id: u64,
+    ordinal: u64,
+) -> Result[Frame, scale.Error] {
+    scale.begin(mut r)?
+    let mut frame = Frame(
+        id,
+        ordinal,
+        start: scale.position(r),
+        arm: 0,
+        tag: None,
+        next: 0,
+        count: 0,
+    )
+    match nodes[id].shape {
+        Composite(fields) => {
+            frame.count = list.len(fields)
+        },
+        Tuple(fields) => {
+            frame.count = list.len(fields)
+        },
+        Variants(arms) => {
+            let index = scale.tag(mut r)?
+            while frame.arm < list.len(arms) && arms[frame.arm].index != index {
+                frame.arm += 1
+            }
+            if frame.arm == list.len(arms) {
+                return Error(Invalid)
+            }
+            frame.tag = Some(index)
+            frame.count = list.len(arms[frame.arm].fields)
+        },
+        Array(n, _) => {
+            frame.count = n
+        },
+        Sequence(_) => {
+            frame.count = scale.count(mut r)?
+        },
+        Primitive(code) => scalar(mut r, code)?,
+        Compact(child) => scale.skip_compact(mut r, unsigned_width(nodes, child)?)?,
+        BitSequence(store, _) => {
+            let n = scale.count(mut r)?
+            let size = scale.bit_bytes(n, unsigned_width(nodes, store)?)?
+            let _ = scale.span(mut r, size)?
+        },
+    }
+    scale.check_count(r, frame.count)?
+    Ok(frame)
+}
+
+fn child_id(nodes: List[Node], f: Frame) -> Result[u64, scale.Error] {
+    match nodes[f.id].shape {
+        Composite(fields) => Ok(fields[f.next].id),
+        Tuple(fields) => Ok(fields[f.next].id),
+        Variants(arms) => Ok(arms[f.arm].fields[f.next].id),
+        Array(_, id) => Ok(id),
+        Sequence(id) => Ok(id),
+        _ => Error(BadType),
+    }
+}
+
+pub type Visit: key = Complete(u64) | Stopped(u64)
+
+pub fn inspect(
+    g: Registry,
+    id: u64,
+    input: Bytes,
+    cap: scale.Limits,
+    visit: scoped fn(Event, Bytes) -> bool,
+) -> Result[Visit, scale.Error] {
+    if id >= list.len(g.nodes) {
+        return Error(BadType)
+    }
+    let mut r = scale.reader(input, cap)
+    let mut stack: List[Frame] = list.new()
+    list.push(mut stack, open(mut r, g.nodes, id, 0)?)
+    while !list.is_empty(stack) {
+        let k = list.len(stack) - 1
+        let f = stack[k]
+        if f.next < f.count {
+            let child = child_id(g.nodes, f)?
+            stack[k].next += 1
+            list.push(mut stack, open(mut r, g.nodes, child, f.next)?)
+        } else {
+            let end = scale.position(r)
+            let event = Event(
+                id: f.id,
+                ordinal: f.ordinal,
+                depth: k + 1,
+                start: f.start,
+                end,
+                tag: f.tag,
+            )
+            if !visit(event, list.slice(input, f.start, end)) {
+                return Ok(Stopped(end))
+            }
+            scale.end(mut r)
+            let _ = list.pop(mut stack)
+        }
+    }
+    Ok(Complete(scale.position(r)))
+}
+
+pub fn walk(
+    g: Registry,
+    id: u64,
+    input: Bytes,
+    cap: scale.Limits,
+    visit: scoped fn(Event, Bytes),
+) -> Result[(), scale.Error] {
+    let status = inspect(
+        g,
+        id,
+        input,
+        cap,
+        fn(e, raw) -> bool {
+            visit(e, raw)
+            true
+        },
+    )?
+    let Complete(n) = status else {
+        return Error(Invalid)
+    }
+    if n != list.len(input) {
+        return Error(Trailing(n))
+    }
+    Ok(())
+}

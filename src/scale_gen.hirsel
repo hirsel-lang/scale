@@ -1,0 +1,179 @@
+type Code {
+    decl: String,
+    read: String,
+    write: String
+}
+
+fn emit(mut out: String, template: String, id: u64) {
+    let mut digits = string.new()
+    std.string.push_uint(mut digits, id, 10, 0, '0')
+    std.string.push_replaced(mut out, template, "#", digits)
+}
+
+fn scalar(mut c: Code, ty: String, read: String, write: String) {
+    string.push(mut c.decl, " { value: ")
+    string.push(mut c.decl, ty)
+    string.push(mut c.decl, " }")
+    string.push(mut c.read, "(value: scale.")
+    string.push(mut c.read, read)
+    string.push(mut c.read, "(mut r)?))")
+    string.push(mut c.write, "scale.")
+    string.push(mut c.write, write)
+    string.push(mut c.write, "(mut w,x.value)")
+}
+
+fn primitive(mut c: Code, code: u8) {
+    match code {
+        0 => scalar(mut c, "bool", "boolean", "put_boolean"),
+        1 => scalar(mut c, "char", "character", "put_character"),
+        2 => scalar(mut c, "String", "text", "put_text"),
+        7 => scalar(mut c, "scale.U128", "read_u128", "put_u128"),
+        8 => scalar(mut c, "scale.U256", "read_u256", "put_u256"),
+        13 => scalar(mut c, "scale.I128", "read_i128", "put_i128"),
+        14 => scalar(mut c, "scale.I256", "read_i256", "put_i256"),
+        _ => {
+            let names: List[String] = ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64"]
+            let k: u64 = int.widen(
+                if code < 7 {
+                    code - 3
+                } else {
+                    code - 5
+                },
+            )
+            scalar(mut c, names[k], "integer", "put_integer")
+        },
+    }
+}
+
+fn product(mut c: Code, fields: List[scale_info.Field]) {
+    if list.is_empty(fields) {
+        return scalar(mut c, "()", "unit", "put_unit")
+    }
+    string.push(mut c.decl, " {")
+    string.push(mut c.read, "(")
+    for i in 0u64 .. list.len(fields) {
+        emit(mut c.decl, "f#: ", i)
+        emit(mut c.decl, "Type#,", fields[i].id)
+        emit(mut c.read, "f#: ", i)
+        emit(mut c.read, "scale.read(mut r,read_#)?,", fields[i].id)
+        emit(mut c.write, "scale.write(mut w,x.f#,", i)
+        emit(mut c.write, "write_#)?\n", fields[i].id)
+    }
+    string.push(mut c.decl, "}")
+    string.push(mut c.read, "))")
+    string.push(mut c.write, "Ok(())")
+}
+
+fn choice(mut c: Code, id: u64, arms: List[scale_info.Variant]) {
+    string.push(mut c.decl, " = ")
+    c.read = string.from("match scale.tag(mut r)? {\n")
+    string.push(mut c.write, "match x {\n")
+    if list.is_empty(arms) {
+        string.push(mut c.decl, "Uninhabited")
+        string.push(mut c.write, "Uninhabited => Error(Invalid),")
+    }
+    for i in 0u64 .. list.len(arms) {
+        if i > 0 {
+            string.push(mut c.decl, " | ")
+        }
+        let index: u64 = int.widen(arms[i].index)
+        let mut name = string.new()
+        emit(mut name, "Case#_", id)
+        std.string.push_uint(mut name, index, 10, 0, '0')
+        string.push(mut c.decl, name)
+        emit(mut c.read, "# => Ok(", index)
+        string.push(mut c.read, name)
+        string.push(mut c.write, name)
+        if !list.is_empty(arms[i].fields) {
+            string.push(mut c.decl, "(")
+            string.push(mut c.read, "(")
+            string.push(mut c.write, "(")
+            for k in 0u64 .. list.len(arms[i].fields) {
+                if k > 0 {
+                    string.push(mut c.decl, ",")
+                    string.push(mut c.read, ",")
+                    string.push(mut c.write, ",")
+                }
+                let child = arms[i].fields[k].id
+                emit(mut c.decl, "Box[Type#]", child)
+                emit(mut c.read, "box.new(scale.read(mut r,read_#)?)", child)
+                emit(mut c.write, "f#", k)
+            }
+            string.push(mut c.decl, ")")
+            string.push(mut c.read, ")")
+            string.push(mut c.write, ")")
+        }
+        string.push(mut c.read, "),\n")
+        emit(mut c.write, " => { scale.put_tag(mut w,#)?\n", index)
+        for k in 0u64 .. list.len(arms[i].fields) {
+            emit(mut c.write, "scale.write_box(mut w,f#,", k)
+            emit(mut c.write, "write_#)?\n", arms[i].fields[k].id)
+        }
+        string.push(mut c.write, "Ok(()) },\n")
+    }
+    string.push(mut c.read, "_ => Error(Invalid),\n}")
+    string.push(mut c.write, "}")
+}
+
+fn collection(mut c: Code, id: u64, count: Option[u64]) {
+    emit(mut c.decl, " { value: List[Type#] }", id)
+    if let Some(n) = count {
+        emit(mut c.read, "(value: scale.array(mut r,#,", n)
+        emit(mut c.write, "scale.put_array(mut w,x.value,#,", n)
+    } else {
+        string.push(mut c.read, "(value: scale.sequence(mut r,")
+        string.push(mut c.write, "scale.put_sequence(mut w,x.value,")
+    }
+    emit(mut c.read, "read_#)?))", id)
+    emit(mut c.write, "write_#)", id)
+}
+
+fn definition(mut out: String, nodes: List[scale_info.Node], id: u64) -> Result[(), scale.Error] {
+    let mut c = Code(decl: string.new(), read: string.new(), write: string.new())
+    emit(mut c.decl, "pub type Type#", id)
+    emit(mut c.read, "Ok(Type#", id)
+    match nodes[id].shape {
+        Primitive(code) => primitive(mut c, code),
+        Composite(fields) => product(mut c, fields),
+        Tuple(fields) => product(mut c, fields),
+        Variants(arms) => choice(mut c, id, arms),
+        Sequence(child) => collection(mut c, child, None),
+        Array(n, child) => collection(mut c, child, Some(n)),
+        Compact(child) => {
+            let width = scale_info.unsigned_width(nodes, child)?
+            string.push(mut c.decl, " { value: Bytes }")
+            emit(mut c.read, "(value: scale.compact_bytes(mut r,#)?))", width)
+            emit(mut c.write, "scale.put_compact_bytes(mut w,x.value,#)", width)
+        },
+        BitSequence(store, _) => {
+            let width = scale_info.unsigned_width(nodes, store)?
+            string.push(mut c.decl, " { value: scale.Bits }")
+            emit(mut c.read, "(value: scale.bits(mut r,#)?))", width)
+            emit(mut c.write, "scale.put_bits(mut w,x.value,#)", width)
+        },
+    }
+    string.push(mut out, c.decl)
+    emit(mut out, "\n\npub fn read_#(mut r: scale.Reader) -> Result[Type#,scale.Error] {\n", id)
+    string.push(mut out, c.read)
+    emit(
+        mut out,
+        "\n}\n\npub fn write_#(mut w: scale.Writer,x: Type#) -> Result[(),scale.Error] {\n",
+        id,
+    )
+    string.push(mut out, c.write)
+    string.push(mut out, "\n}\n\n")
+    Ok(())
+}
+
+pub fn generate(g: scale_info.Registry) -> Result[String, scale.Error] {
+    let nodes = scale_info.types(g)
+    let mut out = string.new()
+    for i in 0u64 .. list.len(nodes) {
+        definition(mut out, nodes, i)?
+    }
+    Ok(take out)
+}
+
+pub fn from_bytes(input: Bytes, cap: scale.Limits) -> Result[String, scale.Error] {
+    generate(scale_info.decode(input, cap)?)
+}

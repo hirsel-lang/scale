@@ -1,0 +1,655 @@
+pub type Error: key =
+    Truncated
+    | ByteLimit
+    | ItemLimit
+    | DepthLimit
+    | Trailing(u64)
+    | NonCanonical
+    | Overflow
+    | Invalid
+    | BadType
+    | Cycle
+
+pub type Limits {
+    bytes_max: u64,
+    items: u64,
+    depth: u64
+}
+
+pub fn limits() -> Limits {
+    Limits(bytes_max: 1048576, items: 1048576, depth: 128)
+}
+
+type Budget {
+    left: u64,
+    depth: u64
+}
+
+fn enter(mut b: Budget) -> Result[(), Error] {
+    if b.depth == 0 {
+        return Error(DepthLimit)
+    }
+    if b.left == 0 {
+        return Error(ItemLimit)
+    }
+    b.depth -= 1
+    b.left -= 1
+    Ok(())
+}
+
+pub opaque scoped type Reader {
+    source: std.cursor.Cursor,
+    total: u64,
+    budget: Budget,
+    remaining: u64
+}
+
+pub fn reader(input: Bytes, cap: Limits) -> Reader in input {
+    Reader(
+        source: std.cursor.new(input),
+        total: list.len(input),
+        budget: Budget(left: cap.items, depth: cap.depth),
+        remaining: cap.bytes_max,
+    )
+}
+
+pub fn position(r: Reader) -> u64 {
+    r.total - std.cursor.remaining(r.source)
+}
+
+pkg fn check_count(r: Reader, n: u64) -> Result[(), Error] {
+    if n > r.budget.left {
+        Error(ItemLimit)
+    } else {
+        Ok(())
+    }
+}
+
+pkg fn begin(mut r: Reader) -> Result[(), Error] {
+    enter(mut r.budget)
+}
+
+pkg fn end(mut r: Reader) {
+    r.budget.depth += 1
+}
+
+pub fn read[T](mut r: Reader, body: scoped fn(mut Reader) -> Result[T, Error]) -> Result[T, Error] {
+    begin(mut r)?
+    let x = body(mut r)?
+    end(mut r)
+    Ok(take x)
+}
+
+pub fn decode_prefix[T](
+    input: Bytes,
+    cap: Limits,
+    body: scoped fn(mut Reader) -> Result[T, Error],
+) -> Result[(T, u64), Error] {
+    let mut r = reader(input, cap)
+    let x = read(mut r, body)?
+    Ok((take x, position(r)))
+}
+
+pub fn decode[T](
+    input: Bytes,
+    cap: Limits,
+    body: scoped fn(mut Reader) -> Result[T, Error],
+) -> Result[T, Error] {
+    let (x, n) = decode_prefix(input, cap, body)?
+    if n != list.len(input) {
+        return Error(Trailing(n))
+    }
+    Ok(take x)
+}
+
+pub fn span(mut r: Reader, n: u64) -> Result[View[Bytes], Error] in r {
+    if n > r.remaining {
+        return Error(ByteLimit)
+    }
+    r.remaining -= n
+    let data = std.cursor.take_bytes(mut r.source, n) ?=> |_| Truncated
+    Ok(data)
+}
+
+pub fn integer[T: integer](mut r: Reader) -> Result[T, Error] {
+    if bytes[T] > r.remaining {
+        return Error(ByteLimit)
+    }
+    r.remaining -= bytes[T]
+    let x: T = std.cursor.take_le(mut r.source) ?=> |_| Truncated
+    Ok(x)
+}
+
+pub fn tag(mut r: Reader) -> Result[u8, Error] {
+    integer(mut r)
+}
+
+pub fn boolean(mut r: Reader) -> Result[bool, Error] {
+    match tag(mut r)? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Error(Invalid)
+    }
+}
+
+pub fn option_bool(mut r: Reader) -> Result[Option[bool], Error] {
+    match tag(mut r)? {
+        0 => Ok(None),
+        1 => Ok(Some(true)),
+        2 => Ok(Some(false)),
+        _ => Error(Invalid)
+    }
+}
+
+pub fn character(mut r: Reader) -> Result[char, Error] {
+    let Some(c) = char.from_u32(integer(mut r)?) else {
+        return Error(Invalid)
+    }
+    Ok(c)
+}
+
+pub opaque type Writer {
+    data: Bytes,
+    budget: Budget,
+    remaining: u64,
+    sizing: bool
+}
+
+fn writer(cap: Limits, sizing: bool) -> Writer {
+    Writer(
+        data: list.new(),
+        budget: Budget(left: cap.items, depth: cap.depth),
+        remaining: cap.bytes_max,
+        sizing,
+    )
+}
+
+pub fn write[T](
+    mut w: Writer,
+    x: T,
+    body: scoped fn(mut Writer, T) -> Result[(), Error],
+) -> Result[(), Error] {
+    enter(mut w.budget)?
+    body(mut w, x)?
+    w.budget.depth += 1
+    Ok(())
+}
+
+pub fn size[T](
+    x: T,
+    cap: Limits,
+    body: scoped fn(mut Writer, T) -> Result[(), Error],
+) -> Result[u64, Error] {
+    let mut w = writer(cap, true)
+    write(mut w, x, body)?
+    Ok(cap.bytes_max - w.remaining)
+}
+
+pub fn encode[T](
+    x: T,
+    cap: Limits,
+    body: scoped fn(mut Writer, T) -> Result[(), Error],
+) -> Result[Bytes, Error] {
+    let mut w = writer(cap, false)
+    write(mut w, x, body)?
+    let Writer(data, ..) = take w
+    Ok(take data)
+}
+
+pub fn put_integer[T: integer](mut w: Writer, x: T) -> Result[(), Error] {
+    if bytes[T] > w.remaining {
+        return Error(ByteLimit)
+    }
+    w.remaining -= bytes[T]
+    if !w.sizing {
+        for i in 0u64 .. bytes[T] {
+            list.push(mut w.data, int.truncate(x >> int.truncate(i * 8)))
+        }
+    }
+    Ok(())
+}
+
+pub fn put_tag(mut w: Writer, x: u8) -> Result[(), Error] {
+    put_integer(mut w, x)
+}
+
+pub fn put_boolean(mut w: Writer, x: bool) -> Result[(), Error] {
+    put_tag(
+        mut w,
+        if x {
+            1
+        } else {
+            0
+        },
+    )
+}
+
+pub fn put_character(mut w: Writer, x: char) -> Result[(), Error] {
+    put_integer(mut w, char.to_u32(x))
+}
+
+pub fn put_option_bool(mut w: Writer, x: Option[bool]) -> Result[(), Error] {
+    put_tag(
+        mut w,
+        match x {
+            None => 0,
+            Some(true) => 1,
+            Some(false) => 2
+        },
+    )
+}
+
+pub fn put_span(mut w: Writer, data: Bytes) -> Result[(), Error] {
+    if list.len(data) > w.remaining {
+        return Error(ByteLimit)
+    }
+    w.remaining -= list.len(data)
+    if !w.sizing {
+        list.append(mut w.data, data)
+    }
+    Ok(())
+}
+
+fn compact_head(mut r: Reader) -> Result[(u64, u64), Error] {
+    let b: u64 = int.widen(tag(mut r)?)
+    let low = b >> 2
+    match b & 3 {
+        0 => Ok((0, low)),
+        1 => {
+            let x = low | (int.widen(tag(mut r)?) << 6)
+            if x < 64 {
+                return Error(NonCanonical)
+            }
+            Ok((0, x))
+        },
+        2 => {
+            let next: u64 = int.widen(tag(mut r)?)
+            let high: u16 = integer(mut r)?
+            let x = low | (next << 6) | (int.widen(high) << 14)
+            if x < 16384 {
+                return Error(NonCanonical)
+            }
+            Ok((0, x))
+        },
+        _ => Ok((low + 4, 0)),
+    }
+}
+
+fn magnitude(mut r: Reader, n: u64) -> Result[View[Bytes], Error] in r {
+    let raw = span(mut r, n)?
+    if raw[n - 1] == 0 || (n == 4 && raw[3] < 64) {
+        return Error(NonCanonical)
+    }
+    Ok(raw)
+}
+
+pub fn compact(mut r: Reader) -> Result[u64, Error] {
+    let (n, small) = compact_head(mut r)?
+    if n == 0 {
+        return Ok(small)
+    }
+    if n > 8 {
+        return Error(Overflow)
+    }
+    let raw = magnitude(mut r, n)?
+    let mut x = 0u64
+    for i in 0u64 .. n {
+        x |= int.widen(raw[i]) << (8 * i)
+    }
+    Ok(x)
+}
+
+pub fn count(mut r: Reader) -> Result[u64, Error] {
+    let x = compact(mut r)?
+    if x > 4294967295 {
+        return Error(Overflow)
+    }
+    Ok(x)
+}
+
+fn checked_head(mut r: Reader, width: u64) -> Result[(u64, u64), Error] {
+    let (n, small) = compact_head(mut r)?
+    if width == 0 || width > 67 || n > width {
+        return Error(Overflow)
+    }
+    if width < 4 && small >= (1u64 << (8 * width)) {
+        return Error(Overflow)
+    }
+    Ok((n, small))
+}
+
+pkg fn skip_compact(mut r: Reader, width: u64) -> Result[(), Error] {
+    let (n, _) = checked_head(mut r, width)?
+    if n > 0 {
+        let _ = magnitude(mut r, n)?
+    }
+    Ok(())
+}
+
+pub fn compact_bytes(mut r: Reader, width: u64) -> Result[Bytes, Error] {
+    let (n, small) = checked_head(mut r, width)?
+    let mut raw: Bytes = list.new()
+    if n == 0 {
+        for i in 0u64 .. width {
+            list.push(
+                mut raw,
+                if i < 4 {
+                    int.truncate(small >> (8 * i))
+                } else {
+                    0
+                },
+            )
+        }
+    } else {
+        let data = magnitude(mut r, n)?
+        list.append(mut raw, data)
+        list.fill(mut raw, width - n, 0)
+    }
+    Ok(take raw)
+}
+
+pub fn put_compact(mut w: Writer, x: u64) -> Result[(), Error] {
+    if x < 64 {
+        return put_tag(mut w, int.narrow(x << 2))
+    }
+    if x < 16384 {
+        return put_integer(mut w, (int.narrow((x << 2) | 1) : u16))
+    }
+    if x < 1073741824 {
+        return put_integer(mut w, (int.narrow((x << 2) | 2) : u32))
+    }
+    let mut n = 4u64
+    while n < 8 && (x >> (8 * n)) != 0 {
+        n += 1
+    }
+    put_tag(mut w, int.narrow((n - 4) * 4 + 3))?
+    for i in 0u64 .. n {
+        put_tag(mut w, int.truncate(x >> (8 * i)))?
+    }
+    Ok(())
+}
+
+pub fn put_count(mut w: Writer, n: u64) -> Result[(), Error] {
+    if n > 4294967295 {
+        return Error(Overflow)
+    }
+    put_compact(mut w, n)
+}
+
+pub fn put_compact_bytes(mut w: Writer, raw: Bytes, width: u64) -> Result[(), Error] {
+    if width == 0 || width > 67 || list.len(raw) != width {
+        return Error(Overflow)
+    }
+    let mut n = width
+    while n > 0 && raw[n - 1] == 0 {
+        n -= 1
+    }
+    if n <= 4 {
+        let mut x = 0u64
+        for i in 0u64 .. n {
+            x |= int.widen(raw[i]) << (8 * i)
+        }
+        return put_compact(mut w, x)
+    }
+    put_tag(mut w, int.narrow((n - 4) * 4 + 3))?
+    put_span(mut w, list.slice(raw, 0, n))
+}
+
+pub fn blob(mut r: Reader) -> Result[Bytes, Error] {
+    let n = count(mut r)?
+    Ok(clone(span(mut r, n)?))
+}
+
+pub fn text(mut r: Reader) -> Result[String, Error] {
+    let s = string.from_utf8(blob(mut r)?) ?=> |_| Invalid
+    Ok(take s)
+}
+
+pub fn put_blob(mut w: Writer, raw: Bytes) -> Result[(), Error] {
+    put_count(mut w, list.len(raw))?
+    put_span(mut w, raw)
+}
+
+pub fn put_text(mut w: Writer, s: String) -> Result[(), Error] {
+    put_blob(mut w, string.as_bytes(s))
+}
+
+pub fn unit(mut r: Reader) -> Result[(), Error] {
+    Ok(())
+}
+
+pub fn put_unit(mut w: Writer, x: ()) -> Result[(), Error] {
+    Ok(())
+}
+
+pub fn array[T](
+    mut r: Reader,
+    n: u64,
+    item: scoped fn(mut Reader) -> Result[T, Error],
+) -> Result[List[T], Error] {
+    check_count(r, n)?
+    let mut xs: List[T] = list.new()
+    for _ in 0u64 .. n {
+        list.push(mut xs, read(mut r, item)?)
+    }
+    Ok(take xs)
+}
+
+pub fn sequence[T](
+    mut r: Reader,
+    item: scoped fn(mut Reader) -> Result[T, Error],
+) -> Result[List[T], Error] {
+    let n = count(mut r)?
+    array(mut r, n, item)
+}
+
+pub fn put_array[T](
+    mut w: Writer,
+    xs: List[T],
+    n: u64,
+    item: scoped fn(mut Writer, T) -> Result[(), Error],
+) -> Result[(), Error] {
+    if list.len(xs) != n {
+        return Error(Invalid)
+    }
+    if n > w.budget.left {
+        return Error(ItemLimit)
+    }
+    for x in xs {
+        write(mut w, x, item)?
+    }
+    Ok(())
+}
+
+pub fn put_sequence[T](
+    mut w: Writer,
+    xs: List[T],
+    item: scoped fn(mut Writer, T) -> Result[(), Error],
+) -> Result[(), Error] {
+    put_count(mut w, list.len(xs))?
+    put_array(mut w, xs, list.len(xs), item)
+}
+
+pub fn optional[T](
+    mut r: Reader,
+    item: scoped fn(mut Reader) -> Result[T, Error],
+) -> Result[Option[T], Error] {
+    if boolean(mut r)? {
+        Ok(Some(read(mut r, item)?))
+    } else {
+        Ok(None)
+    }
+}
+
+pub fn put_optional[T](
+    mut w: Writer,
+    x: Option[T],
+    item: scoped fn(mut Writer, T) -> Result[(), Error],
+) -> Result[(), Error] {
+    match x {
+        None => put_tag(mut w, 0),
+        Some(y) => {
+            put_tag(mut w, 1)?
+            write(mut w, y, item)
+        },
+    }
+}
+
+pub fn outcome[T, E](
+    mut r: Reader,
+    yes: scoped fn(mut Reader) -> Result[T, Error],
+    no: scoped fn(mut Reader) -> Result[E, Error],
+) -> Result[Result[T, E], Error] {
+    if boolean(mut r)? {
+        Ok(Error(read(mut r, no)?))
+    } else {
+        Ok(Ok(read(mut r, yes)?))
+    }
+}
+
+pub fn put_outcome[T, E](
+    mut w: Writer,
+    x: Result[T, E],
+    yes: scoped fn(mut Writer, T) -> Result[(), Error],
+    no: scoped fn(mut Writer, E) -> Result[(), Error],
+) -> Result[(), Error] {
+    match x {
+        Ok(y) => {
+            put_tag(mut w, 0)?
+            write(mut w, y, yes)
+        },
+        Error(e) => {
+            put_tag(mut w, 1)?
+            write(mut w, e, no)
+        },
+    }
+}
+
+pub fn pair[A, B](
+    mut r: Reader,
+    first: scoped fn(mut Reader) -> Result[A, Error],
+    second: scoped fn(mut Reader) -> Result[B, Error],
+) -> Result[(A, B), Error] {
+    Ok((read(mut r, first)?, read(mut r, second)?))
+}
+
+pub fn put_pair[A, B](
+    mut w: Writer,
+    x: (A, B),
+    first: scoped fn(mut Writer, A) -> Result[(), Error],
+    second: scoped fn(mut Writer, B) -> Result[(), Error],
+) -> Result[(), Error] {
+    match x {
+        (a, b) => {
+            write(mut w, a, first)?
+            write(mut w, b, second)
+        }
+    }
+}
+
+pub type U128 {
+    le: Inline[u8, 16]
+}
+
+pub fn read_u128(mut r: Reader) -> Result[U128, Error] {
+    let data = span(mut r, 16)?
+    Ok(U128(le: option.unwrap(inline.from_bytes(data))))
+}
+
+pub fn put_u128(mut w: Writer, x: U128) -> Result[(), Error] {
+    put_span(mut w, inline.as_list(x.le))
+}
+
+pub type U256 {
+    le: Inline[u8, 32]
+}
+
+pub fn read_u256(mut r: Reader) -> Result[U256, Error] {
+    let data = span(mut r, 32)?
+    Ok(U256(le: option.unwrap(inline.from_bytes(data))))
+}
+
+pub fn put_u256(mut w: Writer, x: U256) -> Result[(), Error] {
+    put_span(mut w, inline.as_list(x.le))
+}
+
+pub type I128 {
+    le: Inline[u8, 16]
+}
+
+pub fn read_i128(mut r: Reader) -> Result[I128, Error] {
+    let data = span(mut r, 16)?
+    Ok(I128(le: option.unwrap(inline.from_bytes(data))))
+}
+
+pub fn put_i128(mut w: Writer, x: I128) -> Result[(), Error] {
+    put_span(mut w, inline.as_list(x.le))
+}
+
+pub type I256 {
+    le: Inline[u8, 32]
+}
+
+pub fn read_i256(mut r: Reader) -> Result[I256, Error] {
+    let data = span(mut r, 32)?
+    Ok(I256(le: option.unwrap(inline.from_bytes(data))))
+}
+
+pub fn put_i256(mut w: Writer, x: I256) -> Result[(), Error] {
+    put_span(mut w, inline.as_list(x.le))
+}
+
+pub type Bits {
+    count: u64,
+    words: Bytes
+}
+
+pub fn bit_bytes(n: u64, width: u64) -> Result[u64, Error] {
+    if n > 0x1fffffff {
+        return Error(Overflow)
+    }
+    if width != 1 && width != 2 && width != 4 && width != 8 {
+        return Error(BadType)
+    }
+    let bits = width * 8
+    Ok(((n + bits - 1) / bits) * width)
+}
+
+pub fn bits(mut r: Reader, width: u64) -> Result[Bits, Error] {
+    let n = count(mut r)?
+    let size = bit_bytes(n, width)?
+    Ok(Bits(count: n, words: clone(span(mut r, size)?)))
+}
+
+pub fn put_bits(mut w: Writer, x: Bits, width: u64) -> Result[(), Error] {
+    if bit_bytes(x.count, width)? != list.len(x.words) {
+        return Error(Invalid)
+    }
+    put_count(mut w, x.count)?
+    put_span(mut w, x.words)
+}
+
+pub fn bit(x: Bits, width: u64, msb: bool, index: u64) -> Result[bool, Error] {
+    if bit_bytes(x.count, width)? != list.len(x.words) || index >= x.count {
+        return Error(Invalid)
+    }
+    let word = width * 8
+    let pos = if msb {
+        word - 1 - index % word
+    } else {
+        index % word
+    }
+    let b = x.words[(index / word) * width + pos / 8]
+    Ok((b >> int.narrow(pos % 8)) & 1 == 1)
+}
+
+pub fn write_box[T](
+    mut w: Writer,
+    x: Box[T],
+    body: scoped fn(mut Writer, T) -> Result[(), Error],
+) -> Result[(), Error] {
+    enter(mut w.budget)?
+    body(mut w, x)?
+    w.budget.depth += 1
+    Ok(())
+}

@@ -1,0 +1,189 @@
+pub type Type0 {
+    value: u8
+}
+
+pub fn read_0(mut r: scale.Reader) -> Result[Type0, scale.Error] {
+    Ok(Type0(value: scale.integer(mut r)?))
+}
+
+pub fn write_0(mut w: scale.Writer, x: Type0) -> Result[(), scale.Error] {
+    scale.put_integer(mut w, x.value)
+}
+
+pub type Type1 = Case1_0 | Case1_42(Box[Type0], Box[Type1])
+
+pub fn read_1(mut r: scale.Reader) -> Result[Type1, scale.Error] {
+    match scale.tag(mut r)? {
+        0 => Ok(Case1_0),
+        42 => Ok(Case1_42(
+            box.new(scale.read(mut r, read_0)?),
+            box.new(scale.read(mut r, read_1)?),
+        )),
+        _ => Error(Invalid),
+    }
+}
+
+pub fn write_1(mut w: scale.Writer, x: Type1) -> Result[(), scale.Error] {
+    match x {
+        Case1_0 => {
+            scale.put_tag(mut w, 0)?
+            Ok(())
+        },
+        Case1_42(f0, f1) => {
+            scale.put_tag(mut w, 42)?
+            scale.write_box(mut w, f0, write_0)?
+            scale.write_box(mut w, f1, write_1)?
+            Ok(())
+        },
+    }
+}
+
+pub type Type2 {
+    value: List[Type1]
+}
+
+pub fn read_2(mut r: scale.Reader) -> Result[Type2, scale.Error] {
+    Ok(Type2(value: scale.sequence(mut r, read_1)?))
+}
+
+pub fn write_2(mut w: scale.Writer, x: Type2) -> Result[(), scale.Error] {
+    scale.put_sequence(mut w, x.value, write_1)
+}
+
+pub type Type3 {
+    value: List[Type0]
+}
+
+pub fn read_3(mut r: scale.Reader) -> Result[Type3, scale.Error] {
+    Ok(Type3(value: scale.array(mut r, 2, read_0)?))
+}
+
+pub fn write_3(mut w: scale.Writer, x: Type3) -> Result[(), scale.Error] {
+    scale.put_array(mut w, x.value, 2, write_0)
+}
+
+pub type Type4 {
+    f0: Type2,
+    f1: Type3,
+}
+
+pub fn read_4(mut r: scale.Reader) -> Result[Type4, scale.Error] {
+    Ok(Type4(f0: scale.read(mut r, read_2)?, f1: scale.read(mut r, read_3)?))
+}
+
+pub fn write_4(mut w: scale.Writer, x: Type4) -> Result[(), scale.Error] {
+    scale.write(mut w, x.f0, write_2)?
+    scale.write(mut w, x.f1, write_3)?
+    Ok(())
+}
+
+pub type Type5 {
+    f0: Type0,
+    f1: Type4,
+}
+
+pub fn read_5(mut r: scale.Reader) -> Result[Type5, scale.Error] {
+    Ok(Type5(f0: scale.read(mut r, read_0)?, f1: scale.read(mut r, read_4)?))
+}
+
+pub fn write_5(mut w: scale.Writer, x: Type5) -> Result[(), scale.Error] {
+    scale.write(mut w, x.f0, write_0)?
+    scale.write(mut w, x.f1, write_4)?
+    Ok(())
+}
+
+pub type Type6 {
+    value: Bytes
+}
+
+pub fn read_6(mut r: scale.Reader) -> Result[Type6, scale.Error] {
+    Ok(Type6(value: scale.compact_bytes(mut r, 1)?))
+}
+
+pub fn write_6(mut w: scale.Writer, x: Type6) -> Result[(), scale.Error] {
+    scale.put_compact_bytes(mut w, x.value, 1)
+}
+
+pub type Type7 {
+    value: ()
+}
+
+pub fn read_7(mut r: scale.Reader) -> Result[Type7, scale.Error] {
+    Ok(Type7(value: scale.unit(mut r)?))
+}
+
+pub fn write_7(mut w: scale.Writer, x: Type7) -> Result[(), scale.Error] {
+    scale.put_unit(mut w, x.value)
+}
+
+pub type Type8 {
+    value: scale.Bits
+}
+
+pub fn read_8(mut r: scale.Reader) -> Result[Type8, scale.Error] {
+    Ok(Type8(value: scale.bits(mut r, 1)?))
+}
+
+pub fn write_8(mut w: scale.Writer, x: Type8) -> Result[(), scale.Error] {
+    scale.put_bits(mut w, x.value, 1)
+}
+
+pub type Type9 {
+    value: i64
+}
+
+pub fn read_9(mut r: scale.Reader) -> Result[Type9, scale.Error] {
+    Ok(Type9(value: scale.integer(mut r)?))
+}
+
+pub fn write_9(mut w: scale.Writer, x: Type9) -> Result[(), scale.Error] {
+    scale.put_integer(mut w, x.value)
+}
+
+pub type Type10 {
+    value: String
+}
+
+pub fn read_10(mut r: scale.Reader) -> Result[Type10, scale.Error] {
+    Ok(Type10(value: scale.text(mut r)?))
+}
+
+pub fn write_10(mut w: scale.Writer, x: Type10) -> Result[(), scale.Error] {
+    scale.put_text(mut w, x.value)
+}
+
+pub type Type11 {
+    value: bool
+}
+
+pub fn read_11(mut r: scale.Reader) -> Result[Type11, scale.Error] {
+    Ok(Type11(value: scale.boolean(mut r)?))
+}
+
+pub fn write_11(mut w: scale.Writer, x: Type11) -> Result[(), scale.Error] {
+    scale.put_boolean(mut w, x.value)
+}
+
+pub type Type12 {
+    value: char
+}
+
+pub fn read_12(mut r: scale.Reader) -> Result[Type12, scale.Error] {
+    Ok(Type12(value: scale.character(mut r)?))
+}
+
+pub fn write_12(mut w: scale.Writer, x: Type12) -> Result[(), scale.Error] {
+    scale.put_character(mut w, x.value)
+}
+
+pub type Type13 {
+    value: scale.U256
+}
+
+pub fn read_13(mut r: scale.Reader) -> Result[Type13, scale.Error] {
+    Ok(Type13(value: scale.read_u256(mut r)?))
+}
+
+pub fn write_13(mut w: scale.Writer, x: Type13) -> Result[(), scale.Error] {
+    scale.put_u256(mut w, x.value)
+}

@@ -1,0 +1,257 @@
+@test
+fn flags() {
+    assert(scale.decode([2], scale.limits(), scale.option_bool) == Ok(Some(false)))
+    assert(scale.encode(Some(false), scale.limits(), scale.put_option_bool) == Ok([2]))
+}
+
+fn compact_case(x: u64, data: Bytes) {
+    let cap = scale.limits()
+    assert(scale.decode(data, cap, scale.compact) == Ok(x))
+    assert(scale.encode(x, cap, scale.put_compact) == Ok(clone(data)))
+    assert(scale.size(x, cap, scale.put_compact) == Ok(list.len(data)))
+    for i in 0u64 .. list.len(data) {
+        assert(scale.decode(list.slice(data, 0, i), cap, scale.compact) == Error(Truncated))
+    }
+}
+
+@test
+fn canonical() {
+    compact_case(0, [0])
+    compact_case(63, [252])
+    compact_case(64, [1, 1])
+    compact_case(16383, [253, 255])
+    compact_case(16384, [2, 0, 1, 0])
+    compact_case(4194048, [2, 252, 255, 0])
+    compact_case(1073741823, [254, 255, 255, 255])
+    compact_case(1073741824, [3, 0, 0, 0, 64])
+    compact_case(4294967296, [7, 0, 0, 0, 0, 1])
+    compact_case(int.U64_MAX, [19, 255, 255, 255, 255, 255, 255, 255, 255])
+}
+
+@test
+fn nonminimal() {
+    let cap = scale.limits()
+    assert(scale.decode([1, 0], cap, scale.compact) == Error(NonCanonical))
+    assert(scale.decode([254, 255, 0, 0], cap, scale.compact) == Error(NonCanonical))
+    assert(scale.decode([3, 255, 255, 255, 63], cap, scale.compact) == Error(NonCanonical))
+    assert(scale.decode([3, 0, 0, 0, 63], cap, scale.compact) == Error(NonCanonical))
+    assert(scale.decode([7, 1, 0, 0, 0, 0], cap, scale.compact) == Error(NonCanonical))
+    assert(scale.decode([23, 1, 0, 0, 0, 0, 0, 0, 0, 1], cap, scale.compact) == Error(Overflow))
+    assert(scale.decode([7, 0, 0, 0, 0, 1], cap, scale.count) == Error(Overflow))
+}
+
+@test
+fn big_mode() {
+    for width in [16u64, 32u64, 67u64] {
+        let mut raw: Bytes = list.new()
+        list.fill(mut raw, width, 255)
+        let mut expected: Bytes = [int.narrow((width - 4) * 4 + 3)]
+        list.append(mut expected, raw)
+        let cap = scale.limits()
+        assert(
+            scale.decode(
+                expected,
+                cap,
+                fn(mut r) -> Result[Bytes, scale.Error] {
+                    scale.compact_bytes(mut r, width)
+                },
+            )
+                == Ok(clone(raw)),
+        )
+        assert(
+            scale.encode(
+                raw,
+                cap,
+                fn(mut w, x) -> Result[(), scale.Error] {
+                    scale.put_compact_bytes(mut w, x, width)
+                },
+            )
+                == Ok(expected),
+        )
+    }
+    assert(
+        scale.decode(
+            [1, 4],
+            scale.limits(),
+            fn(mut r) -> Result[Bytes, scale.Error] {
+                scale.compact_bytes(mut r, 1)
+            },
+        )
+            == Error(Overflow),
+    )
+}
+
+@test
+fn options() {
+    let cap = scale.limits()
+    assert(scale.decode([0], cap, scale.option_bool) == Ok(None))
+    assert(scale.decode([1], cap, scale.option_bool) == Ok(Some(true)))
+    assert(scale.decode([3], cap, scale.option_bool) == Error(Invalid))
+    assert(scale.decode([2], cap, scale.boolean) == Error(Invalid))
+    assert(
+        scale.decode(
+            [1, 0],
+            cap,
+            fn(mut r) -> Result[Option[bool], scale.Error] {
+                scale.optional(mut r, scale.boolean)
+            },
+        )
+            == Ok(Some(false)),
+    )
+    assert(
+        scale.encode(
+            Some(false),
+            cap,
+            fn(mut w, x) -> Result[(), scale.Error] {
+                scale.put_optional(mut w, x, scale.put_boolean)
+            },
+        )
+            == Ok([1, 0]),
+    )
+}
+
+fn units(mut r: scale.Reader) -> Result[List[()], scale.Error] {
+    scale.sequence(mut r, scale.unit)
+}
+
+@test
+fn exact_limits() {
+    let cap = scale.Limits(bytes_max: 1, items: 4, depth: 2)
+    assert(scale.decode([12], cap, units) == Ok([(), (), ()]))
+    assert(scale.decode([16], cap, units) == Error(ItemLimit))
+    assert(scale.decode([1, 1], cap, units) == Error(ByteLimit))
+    assert(scale.decode_prefix([12, 99], cap, units) == Ok(([(), (), ()], 1)))
+    assert(scale.decode([12, 99], cap, units) == Error(Trailing(1)))
+    assert(
+        scale.decode([12], scale.Limits(bytes_max: 1, items: 4, depth: 1), units)
+            == Error(DepthLimit),
+    )
+    assert(scale.decode([3, 0, 0, 0, 64], scale.limits(), units) == Error(ItemLimit))
+    assert(
+        scale.decode([3, 0, 0, 0, 64, 1, 2, 3, 4], scale.limits(), scale.blob) == Error(ByteLimit),
+    )
+}
+
+fn maybe_bytes(mut r: scale.Reader) -> Result[Option[Bytes], scale.Error] {
+    scale.optional(mut r, scale.blob)
+}
+
+fn write_maybe(mut w: scale.Writer, x: Option[Bytes]) -> Result[(), scale.Error] {
+    scale.put_optional(mut w, x, scale.put_blob)
+}
+
+fn storage_case(n: u64, prefix: Bytes) {
+    let mut payload: Bytes = list.new()
+    list.fill(mut payload, n, 97)
+    let mut expected: Bytes = [1]
+    list.append(mut expected, prefix)
+    list.append(mut expected, payload)
+    let cap = scale.Limits(bytes_max: list.len(expected), items: 2, depth: 2)
+    assert(scale.decode(expected, cap, maybe_bytes) == Ok(Some(clone(payload))))
+    assert(scale.encode(Some(payload), cap, write_maybe) == Ok(expected))
+}
+
+@test
+fn storage() {
+    assert(scale.decode([0], scale.limits(), maybe_bytes) == Ok(None))
+    storage_case(0, [0])
+    storage_case(63, [252])
+    storage_case(64, [1, 1])
+    storage_case(16383, [253, 255])
+    storage_case(16384, [2, 0, 1, 0])
+}
+
+fn signed(mut r: scale.Reader) -> Result[i16, scale.Error] {
+    scale.integer(mut r)
+}
+
+fn put_signed(mut w: scale.Writer, x: i16) -> Result[(), scale.Error] {
+    scale.put_integer(mut w, x)
+}
+
+fn item(mut r: scale.Reader) -> Result[(bool, i16), scale.Error] {
+    scale.pair(mut r, scale.boolean, signed)
+}
+
+fn put_item(mut w: scale.Writer, x: (bool, i16)) -> Result[(), scale.Error] {
+    scale.put_pair(mut w, x, scale.put_boolean, put_signed)
+}
+
+fn reply(mut r: scale.Reader) -> Result[Result[(bool, i16), u8], scale.Error] {
+    scale.outcome(mut r, item, scale.tag)
+}
+
+fn put_reply(mut w: scale.Writer, x: Result[(bool, i16), u8]) -> Result[(), scale.Error] {
+    scale.put_outcome(mut w, x, put_item, scale.put_tag)
+}
+
+@test
+fn results_and_tuples() {
+    let cap = scale.Limits(bytes_max: 4, items: 4, depth: 3)
+    assert(scale.decode([0, 1, 254, 255], cap, reply) == Ok(Ok((true, -2))))
+    assert(scale.decode([1, 7], cap, reply) == Ok(Error(7)))
+    assert(scale.decode([2, 7], cap, reply) == Error(Invalid))
+    let good: Result[(bool, i16), u8] = Ok((true, -2))
+    let bad: Result[(bool, i16), u8] = Error(7)
+    assert(scale.encode(good, cap, put_reply) == Ok([0, 1, 254, 255]))
+    assert(scale.encode(bad, cap, put_reply) == Ok([1, 7]))
+    assert(
+        scale.encode(good, scale.Limits(bytes_max: 3, items: 4, depth: 3), put_reply)
+            == Error(ByteLimit),
+    )
+    assert(
+        scale.encode(good, scale.Limits(bytes_max: 4, items: 3, depth: 3), put_reply)
+            == Error(ItemLimit),
+    )
+    assert(
+        scale.encode(good, scale.Limits(bytes_max: 4, items: 4, depth: 2), put_reply)
+            == Error(DepthLimit),
+    )
+}
+
+@test
+fn wide_words() {
+    let cap = scale.limits()
+    let mut raw: Bytes = list.new()
+    for i in 0u8 .. 32 {
+        list.push(mut raw, i | 128)
+    }
+    let half = list.slice(raw, 0, 16)
+    let a = result.unwrap(scale.decode(half, cap, scale.read_u128))
+    let b = result.unwrap(scale.decode(half, cap, scale.read_i128))
+    let c = result.unwrap(scale.decode(raw, cap, scale.read_u256))
+    let d = result.unwrap(scale.decode(raw, cap, scale.read_i256))
+    assert(a.le[0] == 128 && b.le[15] == 143 && c.le[16] == 144 && d.le[31] == 159)
+    assert(scale.encode(a, cap, scale.put_u128) == Ok(clone(half)))
+    assert(scale.encode(b, cap, scale.put_i128) == Ok(clone(half)))
+    assert(scale.encode(c, cap, scale.put_u256) == Ok(clone(raw)))
+    assert(result.err(scale.decode(half, cap, scale.read_i256)) == Some(Truncated))
+    assert(scale.encode(d, cap, scale.put_i256) == Ok(clone(raw)))
+}
+
+@test
+fn zero_width_encoding() {
+    let cap = scale.Limits(bytes_max: 1, items: 4, depth: 2)
+    let xs: List[()] = [(), (), ()]
+    assert(
+        scale.encode(
+            xs,
+            cap,
+            fn(mut w, x) -> Result[(), scale.Error] {
+                scale.put_sequence(mut w, x, scale.put_unit)
+            },
+        )
+            == Ok([12]),
+    )
+    let short = scale.Limits(bytes_max: 1, items: 3, depth: 2)
+    assert(
+        scale.encode(
+            xs,
+            short,
+            fn(mut w, x) -> Result[(), scale.Error] {
+                scale.put_sequence(mut w, x, scale.put_unit)
+            },
+        )
+            == Error(ItemLimit),
+    )
+}
