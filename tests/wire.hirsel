@@ -255,3 +255,173 @@ fn zero_width_encoding() {
             == Error(ItemLimit),
     )
 }
+
+// Canonical uniqueness: the independent encoder is the oracle. A compact
+// decode yields x exactly when put_compact(x) reproduces the input byte for
+// byte; every other well-formed input in the mode is NonCanonical.
+fn compact_law(input: Bytes, x: u64) {
+    let cap = scale.limits()
+    if result.unwrap(scale.encode(x, cap, scale.put_compact)) == input {
+        assert(scale.decode(input, cap, scale.compact) == Ok(x))
+    } else {
+        assert(scale.decode(input, cap, scale.compact) == Error(NonCanonical))
+    }
+}
+
+@test
+fn compact_canonical_sweep() {
+    // Two-byte mode: every first byte with mode bits 01, every second byte.
+    for lo in 0u64 .. 64 {
+        for hi in 0u64 .. 256 {
+            let b0 = (lo << 2) | 1
+            compact_law([int.narrow(b0), int.narrow(hi)], (b0 | (hi << 8)) >> 2)
+        }
+    }
+    // Four-byte mode: every first byte with mode bits 10, sparse middles.
+    for lo in 0u64 .. 64 {
+        for mid in [0u64, 1u64, 255u64] {
+            for hi in 0u64 .. 256 {
+                let b0 = (lo << 2) | 2
+                let word = b0 | (mid << 8) | (mid << 16) | (hi << 24)
+                compact_law(
+                    [int.narrow(b0), int.narrow(mid), int.narrow(mid), int.narrow(hi)],
+                    word >> 2,
+                )
+            }
+        }
+    }
+    // Big-integer mode, 4 through 8 magnitude bytes, every top byte.
+    for n in 4u64 .. 9 {
+        for fill in [0u64, 165u64] {
+            for top in 0u64 .. 256 {
+                let mut input: Bytes = [int.narrow((n - 4) * 4 + 3)]
+                let mut x = 0u64
+                for i in 0u64 .. n - 1 {
+                    list.push(mut input, int.narrow(fill))
+                    x |= fill << (8 * i)
+                }
+                list.push(mut input, int.narrow(top))
+                x |= top << (8 * (n - 1))
+                compact_law(input, x)
+            }
+        }
+    }
+}
+
+@test
+fn wide_compact_canonical_sweep() {
+    let cap = scale.limits()
+    let width = 16u64
+    for n in 4u64 .. 17 {
+        for top in 0u64 .. 256 {
+            let mut input: Bytes = [int.narrow((n - 4) * 4 + 3)]
+            let mut raw: Bytes = list.new()
+            for _ in 0u64 .. n - 1 {
+                list.push(mut input, 165)
+                list.push(mut raw, 165)
+            }
+            list.push(mut input, int.narrow(top))
+            list.push(mut raw, int.narrow(top))
+            list.fill(mut raw, width - n, 0)
+            let encoded = result
+                .unwrap(scale.encode(
+                raw,
+                cap,
+                fn(mut w, x) -> Result[(), scale.Error] {
+                    scale.put_compact_bytes(mut w, x, width)
+                },
+            ))
+            let decoded = scale.decode(
+                input,
+                cap,
+                fn(mut r) -> Result[Bytes, scale.Error] {
+                    scale.compact_bytes(mut r, width)
+                },
+            )
+            if encoded == input {
+                assert(decoded == Ok(clone(raw)))
+            } else {
+                assert(decoded == Error(NonCanonical))
+            }
+        }
+    }
+    // A u128 magnitude never fits in more than 16 bytes.
+    let mut long: Bytes = [55]
+    list.fill(mut long, 17, 1)
+    assert(
+        scale.decode(
+            long,
+            cap,
+            fn(mut r) -> Result[Bytes, scale.Error] {
+                scale.compact_bytes(mut r, width)
+            },
+        )
+            == Error(Overflow),
+    )
+}
+
+fn unit_option(mut r: scale.Reader) -> Result[Option[()], scale.Error] {
+    scale.optional(mut r, scale.unit)
+}
+
+fn unit_outcome(mut r: scale.Reader) -> Result[Result[(), ()], scale.Error] {
+    scale.outcome(mut r, scale.unit, scale.unit)
+}
+
+@test
+fn tag_domains() {
+    let cap = scale.limits()
+    for b in 0u64 .. 256 {
+        let data: Bytes = [int.narrow(b)]
+        assert(result.is_ok(scale.decode(data, cap, scale.boolean)) == (b < 2))
+        assert(result.is_ok(scale.decode(data, cap, scale.option_bool)) == (b < 3))
+        assert(result.is_ok(scale.decode(data, cap, unit_option)) == (b < 2))
+        assert(result.is_ok(scale.decode(data, cap, unit_outcome)) == (b < 2))
+    }
+}
+
+fn bytes_list(mut r: scale.Reader) -> Result[List[u8], scale.Error] {
+    scale.sequence(mut r, scale.tag)
+}
+
+@test
+fn hostile_lengths() {
+    // Unbounded budgets: a huge declared length over a few bytes of input
+    // must fail on the missing bytes, never reserve the declared size.
+    let open = scale.Limits(bytes_max: int.U64_MAX, items: int.U64_MAX, depth: 128)
+    let max32: Bytes = [3, 255, 255, 255, 255, 1, 2, 3]
+    let big30: Bytes = [254, 255, 255, 255, 1, 2, 3]
+    for data in [max32, big30] {
+        assert(scale.decode(data, open, scale.blob) == Error(Truncated))
+        assert(scale.decode(data, open, scale.text) == Error(Truncated))
+        assert(scale.decode(data, open, bytes_list) == Error(Truncated))
+    }
+    // One past u32 is not a length.
+    assert(scale.decode([7, 0, 0, 0, 0, 1], open, scale.blob) == Error(Overflow))
+}
+
+@test
+fn invalid_utf8() {
+    let cap = scale.limits()
+    let bad: List[
+        Bytes,
+    ] = [
+        [8, 192, 128],
+        [12, 224, 128, 128],
+        [16, 240, 128, 128, 128],
+        [12, 237, 160, 128],
+        [16, 244, 144, 128, 128],
+        [4, 195],
+        [4, 128],
+        [4, 255],
+        [8, 97, 254],
+    ]
+    for data in bad {
+        assert(scale.decode(data, cap, scale.text) == Error(Invalid))
+    }
+    assert(scale.decode([16, 240, 159, 152, 128], cap, scale.text) == Ok("\u{1F600}"))
+    assert(scale.decode([16, 244, 143, 191, 191], cap, scale.text) == Ok("\u{10FFFF}"))
+    assert(scale.decode([0, 216, 0, 0], cap, scale.character) == Error(Invalid))
+    assert(scale.decode([0, 0, 17, 0], cap, scale.character) == Error(Invalid))
+    assert(scale.decode([255, 255, 16, 0], cap, scale.character) == Ok('\u{10FFFF}'))
+}

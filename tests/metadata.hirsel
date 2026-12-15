@@ -215,3 +215,94 @@ fn offline_source() {
     assert(std.list.find_slice(code, b"scale_info") == None)
     assert(std.list.find_slice(code, b"Registry") == None)
 }
+
+@test
+fn every_prefix_truncates() {
+    let cap = scale.limits()
+    let portable = schema.portable()
+    for i in 0u64 .. list.len(portable) {
+        assert(result.err(scale_info.decode(list.slice(portable, 0, i), cap)) == Some(Truncated))
+    }
+    let g = graph()
+    let data: Bytes = [99, 8, 42, 7, 42, 8, 0, 0, 10, 11]
+    for i in 0u64 .. list.len(data) {
+        let part = list.slice(data, 0, i)
+        assert(result.err(scale.decode(part, cap, generated.read_5)) == Some(Truncated))
+        assert(scale_info.walk(g, 5, part, cap, ignore) == Error(Truncated))
+    }
+    // Sequential decoding resumes exactly where the previous value ended.
+    let mut twice = clone(data)
+    list.append(mut twice, data)
+    let (_, n) = result.unwrap(scale.decode_prefix(twice, cap, generated.read_5))
+    assert(n == list.len(data))
+    assert(result.is_ok(scale.decode(list.slice(twice, n, list.len(twice)), cap, generated.read_5)))
+}
+
+@test
+fn variant_index_domain() {
+    let cap = scale.limits()
+    let g = graph()
+    for b in 0u64 .. 256 {
+        let mut data: Bytes = [int.narrow(b)]
+        if b == 42 {
+            list.append(mut data, [7, 0])
+        }
+        let known = b == 0 || b == 42
+        let fixed = result.err(scale.decode(data, cap, generated.read_1))
+        let dynamic = result.err(scale_info.walk(g, 1, data, cap, ignore))
+        if known {
+            assert(fixed == None && dynamic == None)
+        } else {
+            assert(fixed == Some(Invalid) && dynamic == Some(Invalid))
+        }
+    }
+}
+
+fn chain(levels: u64) -> Bytes {
+    let mut data: Bytes = list.new()
+    for _ in 0u64 .. levels {
+        list.append(mut data, [42, 7])
+    }
+    list.push(mut data, 0)
+    take data
+}
+
+@test
+fn deep_nesting() {
+    let g = graph()
+    let data = chain(300)
+    // Each level is a list node plus its byte; the bound must trip as a refusal.
+    let shallow = scale.Limits(bytes_max: 1048576, items: 1048576, depth: 128)
+    assert(result.err(scale.decode(data, shallow, generated.read_1)) == Some(DepthLimit))
+    assert(scale_info.walk(g, 1, data, shallow, ignore) == Error(DepthLimit))
+    // 300 list nodes and the terminal node: depth 301 exactly.
+    let exact = scale.Limits(bytes_max: 1048576, items: 1048576, depth: 301)
+    assert(result.is_ok(scale.decode(data, exact, generated.read_1)))
+    assert(scale_info.walk(g, 1, data, exact, ignore) == Ok(()))
+    let short = scale.Limits(bytes_max: 1048576, items: 1048576, depth: 300)
+    assert(result.err(scale.decode(data, short, generated.read_1)) == Some(DepthLimit))
+    assert(scale_info.walk(g, 1, data, short, ignore) == Error(DepthLimit))
+}
+
+@test
+fn malformed_definitions() {
+    let cap = scale.limits()
+    // Unknown TypeDef tag.
+    assert(result.err(scale_info.decode([4, 0, 0, 0, 8], cap)) == Some(BadType))
+    // Compact over bool, and a bit store wider than u64.
+    assert(
+        result.err(scale_info.decode([8, 0, 0, 0, 5, 0, 0, 4, 0, 0, 6, 0, 0], cap))
+            == Some(BadType),
+    )
+    assert(
+        result.err(scale_info.decode([8, 0, 0, 0, 5, 7, 0, 4, 0, 0, 7, 0, 0, 0], cap))
+            == Some(BadType),
+    )
+    // Composite field and type parameter naming a missing type.
+    assert(result.err(scale_info.decode([4, 0, 0, 0, 0, 4, 0, 4, 0, 0, 0], cap)) == Some(BadType))
+    assert(result.err(scale_info.decode([4, 0, 0, 4, 0, 1, 4, 5, 0, 0], cap)) == Some(BadType))
+    // Invalid UTF-8 in a path segment.
+    assert(result.err(scale_info.decode([4, 0, 4, 4, 255, 0, 5, 0, 0], cap)) == Some(Invalid))
+    // A type ID with a non-canonical compact.
+    assert(result.err(scale_info.decode([4, 1, 0, 0, 0, 5, 0, 0], cap)) == Some(NonCanonical))
+}
