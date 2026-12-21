@@ -1,4 +1,4 @@
-const FIXTURE: String = "tests/generated.hirsel"
+const FIXTURE: String = "generated.hirsel"
 
 const FIXTURE_LIMIT: u64 = 1048576
 
@@ -33,10 +33,10 @@ fn layout_free(s: String) -> Bytes {
 /// The generator's output for the example registry is the checked-in fixture,
 /// up to the layout `hirsel fmt` owns.
 @test
-fn generator_reproduces_fixture(d: Dir) -> Result[(), String] waits {
+fn generator_reproduces_fixture(tests: Dir) -> Result[(), String] waits {
     let emitted = schema.main() ?=> |_| "generator refused the example registry"
     let mut fixture = string.new()
-    std.file.read_string_bounded(d, mut fixture, FIXTURE, FIXTURE_LIMIT)
+    std.file.read_string_bounded(tests, mut fixture, FIXTURE, FIXTURE_LIMIT)
         ?=> |_| "\(FIXTURE): unreadable"
     if layout_free(emitted) != layout_free(fixture) {
         return Error("generator output differs from \(FIXTURE)")

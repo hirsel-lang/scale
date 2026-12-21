@@ -19,7 +19,7 @@ pkg_v1.Package(
             ("tests/fixture.hirsel", "fixture"),
         ],
         root_limit: Some(16777216),
-        grants: [Dir(".")],
+        grants: [ReadOnlyDir("tests")],
         runs: [],
     )),
 )

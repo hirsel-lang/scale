@@ -82,7 +82,7 @@ ignoring the whitespace and trailing commas that `hirsel fmt` owns.
 ```sh
 hirsel fmt --check .
 hirsel check . --frozen
-hirsel test . --frozen --grant Fs --backend eval,cranelift,llvm -j 2 --rerun
+hirsel test . --all --frozen --grant Fs --fixture tests=tests -j 2 --rerun
 ```
 
 The wire fixtures follow [parity-scale-codec](https://github.com/paritytech/parity-scale-codec/tree/317a8327c4df489ff97d6a2a90a360c657478468)
