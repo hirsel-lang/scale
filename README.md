@@ -75,14 +75,14 @@ works with `scale.size` and `scale.decode_prefix`. Variant payloads use
 boxes for recursion. Fixed arrays check their declared length on write.
 
 The example registry and pure generator entry are in [schema.hirsel](tests/schema.hirsel).
-The shell check extracts the evaluator's JSON result with Python, formats it
-and compares it with [the compiled fixture](tests/generated.hirsel).
+The `generator_reproduces_fixture` law in [fixture.hirsel](tests/fixture.hirsel)
+runs that entry and compares its output with [the compiled fixture](tests/generated.hirsel),
+ignoring the whitespace and trailing commas that `hirsel fmt` owns.
 
 ```sh
 hirsel fmt --check .
 hirsel check . --frozen
-tests/check-generated.sh
-hirsel test . --frozen --backend eval,cranelift,llvm -j 2 --rerun
+hirsel test . --frozen --grant Fs --backend eval,cranelift,llvm -j 2 --rerun
 ```
 
 The wire fixtures follow [parity-scale-codec](https://github.com/paritytech/parity-scale-codec/tree/317a8327c4df489ff97d6a2a90a360c657478468)

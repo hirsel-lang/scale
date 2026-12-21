@@ -1,0 +1,45 @@
+const FIXTURE: String = "tests/generated.hirsel"
+
+const FIXTURE_LIMIT: u64 = 1048576
+
+/// Source text with layout removed: whitespace dropped, and a comma that only
+/// precedes a closing bracket dropped, since `hirsel fmt` adds or removes both.
+fn layout_free(s: String) -> Bytes {
+    let raw = string.as_bytes(s)
+    let mut out: Bytes = []
+    let mut pending_comma = false
+    for b in raw {
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            continue
+        }
+        if pending_comma {
+            if b != 41 && b != 93 && b != 125 {
+                list.push(mut out, 44u8)
+            }
+            pending_comma = false
+        }
+        if b == 44 {
+            pending_comma = true
+        } else {
+            list.push(mut out, b)
+        }
+    }
+    if pending_comma {
+        list.push(mut out, 44u8)
+    }
+    take out
+}
+
+/// The generator's output for the example registry is the checked-in fixture,
+/// up to the layout `hirsel fmt` owns.
+@test
+fn generator_reproduces_fixture(d: Dir) -> Result[(), String] waits {
+    let emitted = schema.main() ?=> |_| "generator refused the example registry"
+    let mut fixture = string.new()
+    std.file.read_string_bounded(d, mut fixture, FIXTURE, FIXTURE_LIMIT)
+        ?=> |_| "\(FIXTURE): unreadable"
+    if layout_free(emitted) != layout_free(fixture) {
+        return Error("generator output differs from \(FIXTURE)")
+    }
+    Ok(())
+}

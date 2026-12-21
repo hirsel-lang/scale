@@ -16,9 +16,10 @@ pkg_v1.Package(
             ("tests/schema.hirsel", "schema"),
             ("tests/generated.hirsel", "generated"),
             ("tests/metadata.hirsel", "metadata"),
+            ("tests/fixture.hirsel", "fixture"),
         ],
         root_limit: Some(16777216),
-        grants: [],
+        grants: [Dir(".")],
         runs: [],
     )),
 )
