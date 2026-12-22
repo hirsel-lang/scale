@@ -37,24 +37,35 @@ fn enter(mut b: Budget) -> Result[(), Error] {
     Ok(())
 }
 
+// `end` is where the input or its byte budget runs out, whichever is first.
 pub opaque scoped type Reader {
-    source: std.cursor.Cursor,
-    total: u64,
-    budget: Budget,
-    remaining: u64
+    data: View[Bytes],
+    at: u64,
+    end: u64,
+    bytes_max: u64,
+    budget: Budget
 }
 
 pub fn reader(input: Bytes, cap: Limits) -> Reader in input {
     Reader(
-        source: std.cursor.new(input),
-        total: list.len(input),
+        data: view input,
+        at: 0,
+        end: std.order.min(list.len(input), cap.bytes_max),
+        bytes_max: cap.bytes_max,
         budget: Budget(left: cap.items, depth: cap.depth),
-        remaining: cap.bytes_max,
     )
 }
 
 pub fn position(r: Reader) -> u64 {
-    r.total - std.cursor.remaining(r.source)
+    r.at
+}
+
+fn short(r: Reader, n: u64) -> Error {
+    if n > r.bytes_max - r.at {
+        ByteLimit
+    } else {
+        Truncated
+    }
 }
 
 pkg fn check_count(r: Reader, n: u64) -> Result[(), Error] {
@@ -103,20 +114,20 @@ pub fn decode[T](
 }
 
 pub fn span(mut r: Reader, n: u64) -> Result[View[Bytes], Error] in r {
-    if n > r.remaining {
-        return Error(ByteLimit)
+    if n > r.end - r.at {
+        return Error(short(r, n))
     }
-    r.remaining -= n
-    let data = std.cursor.take_bytes(mut r.source, n) ?=> |_| Truncated
-    Ok(data)
+    let at = r.at
+    r.at += n
+    Ok(list.slice(r.data, at, at + n))
 }
 
 pub fn integer[T: integer](mut r: Reader) -> Result[T, Error] {
-    if bytes[T] > r.remaining {
-        return Error(ByteLimit)
+    if bytes[T] > r.end - r.at {
+        return Error(short(r, bytes[T]))
     }
-    r.remaining -= bytes[T]
-    let x: T = std.cursor.take_le(mut r.source) ?=> |_| Truncated
+    let x: T = list.word_le(r.data, r.at)
+    r.at += bytes[T]
     Ok(x)
 }
 
@@ -251,6 +262,31 @@ pub fn put_span(mut w: Writer, data: Bytes) -> Result[(), Error] {
 }
 
 fn compact_head(mut r: Reader) -> Result[(u64, u64), Error] {
+    if r.end - r.at >= 4 {
+        let word: u32 = list.word_le(r.data, r.at)
+        let x: u64 = int.widen(word >> 2)
+        match word & 3 {
+            0 => {
+                r.at += 1
+                return Ok((0, x & 63))
+            },
+            1 => {
+                if x & 16383 < 64 {
+                    return Error(NonCanonical)
+                }
+                r.at += 2
+                return Ok((0, x & 16383))
+            },
+            2 => {
+                if x < 16384 {
+                    return Error(NonCanonical)
+                }
+                r.at += 4
+                return Ok((0, x))
+            },
+            _ => (),
+        }
+    }
     let b: u64 = int.widen(tag(mut r)?)
     let low = b >> 2
     match b & 3 {
@@ -291,10 +327,15 @@ pub fn compact(mut r: Reader) -> Result[u64, Error] {
     if n > 8 {
         return Error(Overflow)
     }
-    let raw = magnitude(mut r, n)?
+    let _ = magnitude(mut r, n)?
+    let at = r.at - n
+    if at + 8 <= list.len(r.data) {
+        let word: u64 = list.word_le(r.data, at)
+        return Ok(word & (0xFFFFFFFFFFFFFFFFu64 >> (64 - 8 * n)))
+    }
     let mut x = 0u64
     for i in 0u64 .. n {
-        x |= int.widen(raw[i]) << (8 * i)
+        x |= int.widen(r.data[at + i]) << (8 * i)
     }
     Ok(x)
 }
@@ -430,7 +471,9 @@ pub fn array[T](
     check_count(r, n)?
     let mut xs: List[T] = list.new()
     for _ in 0u64 .. n {
-        list.push(mut xs, read(mut r, item)?)
+        begin(mut r)?
+        list.push(mut xs, item(mut r)?)
+        end(mut r)
     }
     Ok(take xs)
 }

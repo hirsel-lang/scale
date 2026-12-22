@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/scale",
-    version: "1.0.0",
+    version: "1.0.1",
     min_hirsel: "0.5.1",
     description: Some("Bounded SCALE codecs, portable type information and static codec generation."),
     charge: ChargeV1,
