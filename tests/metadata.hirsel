@@ -8,7 +8,7 @@ fn ignore(e: scale_info.Event, raw: Bytes) {}
 fn portable_registry() {
     let g = graph()
     let nodes = scale_info.types(g)
-    assert(list.len(nodes) == 14)
+    assert(list.len(nodes) == 16)
     assert(nodes[1].path[0] == "List")
     assert(nodes[1].params[0].name == "T")
     assert(nodes[1].params[0].id == Some(0))
@@ -166,6 +166,15 @@ fn static_and_dynamic_scalars() {
     let x = result.unwrap(scale.decode([253, 3], cap, generated.read_6))
     assert(x.value == [255])
     assert(scale.encode(x, cap, generated.write_6) == Ok([253, 3]))
+    // Parity's compact_as_8_encoding_works: a one-field record is compact as its field.
+    let rows: List[(u8, Bytes)] = [(0, [0]), (63, [252]), (64, [1, 1]), (255, [253, 3])]
+    for (n, wire) in rows {
+        let part = result.unwrap(scale.decode(wire, cap, generated.read_15))
+        assert(part.value == [n])
+        assert(scale.encode(part, cap, generated.write_15) == Ok(clone(wire)))
+        assert(scale_info.walk(g, 15, wire, cap, ignore) == Ok(()))
+    }
+    assert(scale_info.walk(g, 15, [1, 4], cap, ignore) == Error(Overflow))
     let negative = result
         .unwrap(scale.decode([254, 255, 255, 255, 255, 255, 255, 255], cap, generated.read_9))
     assert(negative.value == -2)
@@ -305,4 +314,125 @@ fn malformed_definitions() {
     assert(result.err(scale_info.decode([4, 0, 4, 4, 255, 0, 5, 0, 0], cap)) == Some(Invalid))
     // A type ID with a non-canonical compact.
     assert(result.err(scale_info.decode([4, 1, 0, 0, 0, 5, 0, 0], cap)) == Some(NonCanonical))
+}
+
+fn end(e: scale_info.Event, raw: Bytes, mut ends: List[(u64, u64)]) {
+    if e.depth <= 2 {
+        list.push(mut ends, (e.id, e.end))
+    }
+}
+
+/// Registry of test_enum in scale-info's json.rs, with its types at IDs 1 through 5.
+fn enum_registry() -> Bytes {
+    let mut raw: Bytes = clone(b"\x18\x00\x08\x10json\x10Enum\x00\x01\x0c")
+    list.append(mut raw, b"\x30ClikeVariant\x00\x00\x00")
+    list.append(
+        mut raw,
+        b"\x48TupleStructVariant\x08\x00\x04\x01\x0cu32\x00\x00\x08\x01\x10bool\x00\x01\x00",
+    )
+    list.append(mut raw, b"\x34StructVariant\x0c\x01\x04a\x04\x01\x0cu32\x00")
+    list.append(
+        mut raw,
+        b"\x01\x04b\x0c\x01\x20[u8; 32]\x00\x01\x04c\x14\x01\x10char\x00\x02\x00\x00",
+    )
+    list.append(mut raw, b"\x04\x00\x00\x05\x05\x00\x08\x00\x00\x05\x00\x00")
+    list.append(mut raw, b"\x0c\x00\x00\x03\x20\x00\x00\x00\x10\x00")
+    list.append(mut raw, b"\x10\x00\x00\x05\x03\x00\x14\x00\x00\x05\x01\x00")
+    take raw
+}
+
+@test
+fn scale_info_enum() {
+    let cap = scale.limits()
+    let g = result.unwrap(scale_info.decode(enum_registry(), cap))
+    let nodes = scale_info.types(g)
+    assert(nodes[0].path == ["json", "Enum"])
+    let Variants(arms) = nodes[0].shape else {
+        fail("variants")
+    }
+    assert(list.len(arms) == 3)
+    assert(arms[0].name == "ClikeVariant" && list.is_empty(arms[0].fields))
+    assert(arms[1].name == "TupleStructVariant" && arms[1].fields[1].name == None)
+    assert(arms[1].fields[1].type_name == Some("bool") && arms[1].fields[1].id == 2)
+    assert(arms[2].name == "StructVariant" && arms[2].index == 2)
+    assert(arms[2].fields[1].name == Some("b") && arms[2].fields[1].type_name == Some("[u8; 32]"))
+    let mut value: Bytes = [2, 1, 0, 0, 0]
+    list.fill(mut value, 32, 9)
+    list.append(mut value, [0, 246, 1, 0])
+    let mut ends: List[(u64, u64)] = list.new()
+    result.unwrap(scale_info.walk(
+        g,
+        0,
+        value,
+        cap,
+        fn(e, raw) {
+            end(e, raw, mut ends)
+        },
+    ))
+    assert(ends == [(1, 5), (3, 37), (5, 41), (0, 41)])
+    assert(scale_info.walk(g, 0, [1, 7, 0, 0, 0, 1], cap, ignore) == Ok(()))
+    assert(scale_info.walk(g, 0, [1, 7, 0, 0, 0, 2], cap, ignore) == Error(Invalid))
+}
+
+/// The Dense record of scale-info's json.rs, then a record, a tuple and a
+/// record of that record around u32, each behind Compact.
+fn compact_registry() -> Bytes {
+    let mut raw: Bytes = clone(b"\x38\x00\x08\x10json\x14Dense\x00\x00\x10")
+    list.append(mut raw, b"\x01\x04a\x04\x01\x10u128\x00")
+    list.append(mut raw, b"\x01\x34a_not_compact\x08\x01\x10u128\x00")
+    list.append(mut raw, b"\x01\x04b\x0c\x01\x20[u8; 32]\x00\x01\x04c\x14\x01\x0cu64\x00\x00")
+    list.append(mut raw, b"\x04\x00\x00\x06\x08\x00\x08\x00\x00\x05\x07\x00")
+    list.append(mut raw, b"\x0c\x00\x00\x03\x20\x00\x00\x00\x10\x00\x10\x00\x00\x05\x03\x00")
+    list.append(mut raw, b"\x14\x00\x00\x06\x18\x00\x18\x00\x00\x05\x06\x00")
+    list.append(mut raw, b"\x1c\x04\x1cPerbill\x00\x00\x04\x00\x20\x01\x0cu32\x00\x00")
+    list.append(mut raw, b"\x20\x00\x00\x05\x05\x00\x24\x00\x00\x06\x1c\x00")
+    list.append(mut raw, b"\x28\x00\x00\x04\x04\x20\x00\x2c\x00\x00\x06\x28\x00")
+    list.append(mut raw, b"\x30\x00\x00\x00\x04\x00\x1c\x00\x00\x00\x34\x00\x00\x06\x30\x00")
+    take raw
+}
+
+@test
+fn scale_info_compact_targets() {
+    let cap = scale.limits()
+    let g = result.unwrap(scale_info.decode(compact_registry(), cap))
+    let mut value: Bytes = [4, 2]
+    list.fill(mut value, 47, 0)
+    list.append(mut value, [11, 0, 0, 0, 0, 0, 1])
+    let mut ends: List[(u64, u64)] = list.new()
+    result.unwrap(scale_info.walk(
+        g,
+        0,
+        value,
+        cap,
+        fn(e, raw) {
+            end(e, raw, mut ends)
+        },
+    ))
+    assert(ends == [(1, 1), (2, 17), (3, 49), (5, 56), (0, 56)])
+    for id in [9u64, 11u64, 13u64] {
+        assert(scale_info.walk(g, id, [12], cap, ignore) == Ok(()))
+        assert(scale_info.walk(g, id, [3, 255, 255, 255, 255], cap, ignore) == Ok(()))
+        assert(scale_info.walk(g, id, [7, 0, 0, 0, 0, 1], cap, ignore) == Error(Overflow))
+        assert(scale_info.walk(g, id, [1, 0], cap, ignore) == Error(NonCanonical))
+    }
+    let refused: List[
+        Bytes,
+    ] = [
+        b"\x0c\x00\x00\x00\x00\x00\x00\x04\x00\x00\x06\x00\x00\x08\x00\x00\x05\x05\x00",
+        b"\x0c\x00\x00\x00\x04\x08\x08\x08\x00\x04\x00\x00\x06\x00\x00\x08\x00\x00\x05\x05\x00",
+        b"\x0c\x00\x00\x00\x04\x04\x08\x00\x04\x00\x00\x06\x00\x00\x08\x00\x00\x05\x0b\x00",
+        b"\x0c\x00\x00\x00\x02\x08\x00\x04\x00\x00\x06\x00\x00\x08\x00\x00\x05\x05\x00",
+        b"\x0c\x00\x00\x00\x04\x04\x08\x00\x04\x00\x00\x07\x00\x08\x00\x08\x00\x00\x05\x03\x00",
+    ]
+    for raw in refused {
+        assert(result.err(scale_info.decode(raw, cap)) == Some(BadType))
+    }
+    assert(
+        result
+            .err(scale_info.decode(
+            b"\x08\x00\x00\x00\x04\x04\x04\x00\x04\x00\x00\x06\x00\x00",
+            cap,
+        ))
+            == Some(Cycle),
+    )
 }

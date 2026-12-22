@@ -51,8 +51,10 @@ owned list of nodes built by a caller.
 
 IDs must match table positions. Validation checks references, variant indices
 and cycles of mandatory fields. Sequence lengths and variant tags allow
-recursive descent. Zero-length arrays never visit their element. Compact
-targets are unsigned primitives and bit stores are unsigned primitives
+recursive descent. Zero-length arrays never visit their element. A compact
+target is an unsigned primitive, or a record or tuple whose only field is one,
+at any depth. `compact_width` gives its width in bytes. Other compact targets,
+including the unit type, are refused. Bit stores are unsigned primitives
 through u64. Bit order remains a type reference for the caller to interpret.
 
 `scale_info.walk` validates exactly one value and reports each completed
@@ -88,4 +90,5 @@ hirsel test . --all --frozen --grant Fs --fixture tests=tests -j 2 --rerun
 The wire fixtures follow [parity-scale-codec](https://github.com/paritytech/parity-scale-codec/tree/317a8327c4df489ff97d6a2a90a360c657478468)
 and the registry layout follows [scale-info](https://github.com/paritytech/scale-info/tree/7629a7fa4023674f015aa47730a65367cf56d2b7).
 The fixtures use synthetic data. They exercise byte-level rules and do not
-establish interoperability with a live peer.
+establish interoperability with a live peer. [NOTICES.md](NOTICES.md) lists the
+ported upstream cases and those left out.

@@ -36,11 +36,21 @@ pub type Node {
 }
 
 pub opaque type Registry {
-    nodes: List[Node]
+    nodes: List[Node],
+    widths: List[u64]
 }
 
 pub fn types(g: Registry) -> View[List[Node]] in g {
     view g.nodes
+}
+
+/// Byte width of the unsigned primitive a compact target encodes as. Records and
+/// tuples of one field encode as that field.
+pub fn compact_width(g: Registry, id: u64) -> Result[u64, scale.Error] {
+    if id >= list.len(g.widths) || g.widths[id] == 0 {
+        return Error(BadType)
+    }
+    Ok(g.widths[id])
 }
 
 fn strings(mut r: scale.Reader) -> Result[List[String], scale.Error] {
@@ -198,6 +208,22 @@ fn release(mut incoming: List[u64], mut ready: List[u64], id: u64) {
     }
 }
 
+fn wrapped(shape: Shape) -> Option[u64] {
+    match shape {
+        Composite(fields) => if list.len(fields) == 1 {
+            Some(fields[0].id)
+        } else {
+            None
+        },
+        Tuple(fields) => if list.len(fields) == 1 {
+            Some(fields[0].id)
+        } else {
+            None
+        },
+        _ => None,
+    }
+}
+
 pub fn validate(take nodes: List[Node]) -> Result[Registry, scale.Error] {
     let n = list.len(nodes)
     let mut incoming: List[u64] = list.new()
@@ -233,12 +259,25 @@ pub fn validate(take nodes: List[Node]) -> Result[Registry, scale.Error] {
     if seen != n {
         return Error(Cycle)
     }
-    for t in nodes {
-        if let Compact(id) = t.shape {
-            let _ = unsigned_width(nodes, id)?
+    // A field follows its record in ready, so the reverse order sees each target first.
+    let mut widths: List[u64] = list.new()
+    list.fill(mut widths, n, 0)
+    for k in 0u64 .. n {
+        let i = ready[n - 1 - k]
+        widths[i] = if let Some(id) = wrapped(nodes[i].shape) {
+            widths[id]
+        } else {
+            result.unwrap_or(unsigned_width(nodes, i), 0)
         }
     }
-    Ok(Registry(nodes: take nodes))
+    for t in nodes {
+        if let Compact(id) = t.shape {
+            if widths[id] == 0 {
+                return Error(BadType)
+            }
+        }
+    }
+    Ok(Registry(nodes: take nodes, widths: take widths))
 }
 
 pub type Event {
@@ -283,12 +322,7 @@ fn scalar(mut r: scale.Reader, code: u8) -> Result[(), scale.Error] {
     Ok(())
 }
 
-fn open(
-    mut r: scale.Reader,
-    nodes: List[Node],
-    id: u64,
-    ordinal: u64,
-) -> Result[Frame, scale.Error] {
+fn open(mut r: scale.Reader, g: Registry, id: u64, ordinal: u64) -> Result[Frame, scale.Error] {
     scale.begin(mut r)?
     let mut frame = Frame(
         id,
@@ -299,7 +333,7 @@ fn open(
         next: 0,
         count: 0,
     )
-    match nodes[id].shape {
+    match g.nodes[id].shape {
         Composite(fields) => {
             frame.count = list.len(fields)
         },
@@ -324,10 +358,10 @@ fn open(
             frame.count = scale.count(mut r)?
         },
         Primitive(code) => scalar(mut r, code)?,
-        Compact(child) => scale.skip_compact(mut r, unsigned_width(nodes, child)?)?,
+        Compact(child) => scale.skip_compact(mut r, compact_width(g, child)?)?,
         BitSequence(store, _) => {
             let n = scale.count(mut r)?
-            let size = scale.bit_bytes(n, unsigned_width(nodes, store)?)?
+            let size = scale.bit_bytes(n, unsigned_width(g.nodes, store)?)?
             let _ = scale.span(mut r, size)?
         },
     }
@@ -360,14 +394,14 @@ pub fn inspect(
     }
     let mut r = scale.reader(input, cap)
     let mut stack: List[Frame] = list.new()
-    list.push(mut stack, open(mut r, g.nodes, id, 0)?)
+    list.push(mut stack, open(mut r, g, id, 0)?)
     while !list.is_empty(stack) {
         let k = list.len(stack) - 1
         let f = stack[k]
         if f.next < f.count {
             let child = child_id(g.nodes, f)?
             stack[k].next += 1
-            list.push(mut stack, open(mut r, g.nodes, child, f.next)?)
+            list.push(mut stack, open(mut r, g, child, f.next)?)
         } else {
             let end = scale.position(r)
             let event = Event(

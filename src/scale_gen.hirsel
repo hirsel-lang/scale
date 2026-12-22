@@ -128,7 +128,8 @@ fn collection(mut c: Code, id: u64, count: Option[u64]) {
     emit(mut c.write, "write_#)", id)
 }
 
-fn definition(mut out: String, nodes: List[scale_info.Node], id: u64) -> Result[(), scale.Error] {
+fn definition(mut out: String, g: scale_info.Registry, id: u64) -> Result[(), scale.Error] {
+    let nodes = scale_info.types(g)
     let mut c = Code(decl: string.new(), read: string.new(), write: string.new())
     emit(mut c.decl, "pub type Type#", id)
     emit(mut c.read, "Ok(Type#", id)
@@ -140,7 +141,7 @@ fn definition(mut out: String, nodes: List[scale_info.Node], id: u64) -> Result[
         Sequence(child) => collection(mut c, child, None),
         Array(n, child) => collection(mut c, child, Some(n)),
         Compact(child) => {
-            let width = scale_info.unsigned_width(nodes, child)?
+            let width = scale_info.compact_width(g, child)?
             string.push(mut c.decl, " { value: Bytes }")
             emit(mut c.read, "(value: scale.compact_bytes(mut r,#)?))", width)
             emit(mut c.write, "scale.put_compact_bytes(mut w,x.value,#)", width)
@@ -166,10 +167,9 @@ fn definition(mut out: String, nodes: List[scale_info.Node], id: u64) -> Result[
 }
 
 pub fn generate(g: scale_info.Registry) -> Result[String, scale.Error] {
-    let nodes = scale_info.types(g)
     let mut out = string.new()
-    for i in 0u64 .. list.len(nodes) {
-        definition(mut out, nodes, i)?
+    for i in 0u64 .. list.len(scale_info.types(g)) {
+        definition(mut out, g, i)?
     }
     Ok(take out)
 }

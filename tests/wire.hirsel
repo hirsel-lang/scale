@@ -425,3 +425,147 @@ fn invalid_utf8() {
     assert(scale.decode([0, 0, 17, 0], cap, scale.character) == Error(Invalid))
     assert(scale.decode([255, 255, 16, 0], cap, scale.character) == Ok('\u{10FFFF}'))
 }
+
+fn read_width(wire: Bytes, width: u64) -> Result[Bytes, scale.Error] {
+    scale.decode(
+        wire,
+        scale.limits(),
+        fn(mut r) -> Result[Bytes, scale.Error] {
+            scale.compact_bytes(mut r, width)
+        },
+    )
+}
+
+/// magnitude is little endian without leading zeroes. Narrower integers refuse the value.
+fn width_case(magnitude: Bytes, wire: Bytes) {
+    let n = list.len(magnitude)
+    for width in [1u64, 2u64, 4u64, 8u64, 16u64] {
+        if width < n {
+            assert(read_width(wire, width) == Error(Overflow))
+            continue
+        }
+        let mut raw = clone(magnitude)
+        list.fill(mut raw, width - n, 0)
+        assert(read_width(wire, width) == Ok(clone(raw)))
+        assert(
+            scale.encode(
+                raw,
+                scale.limits(),
+                fn(mut w, x) -> Result[(), scale.Error] {
+                    scale.put_compact_bytes(mut w, x, width)
+                },
+            )
+                == Ok(clone(wire)),
+        )
+    }
+}
+
+/// Rows of compact_integers_encoded_as_expected and the byte boundaries of compact_u128_test.
+@test
+fn parity_compact_by_width() {
+    width_case([], [0])
+    width_case([63], [252])
+    width_case([64], [1, 1])
+    width_case([255], [253, 3])
+    width_case([255, 63], [253, 255])
+    width_case([0, 64], [2, 0, 1, 0])
+    width_case([255, 255], [254, 255, 3, 0])
+    width_case([255, 255, 255, 63], [254, 255, 255, 255])
+    width_case([0, 0, 0, 64], [3, 0, 0, 0, 64])
+    width_case([255, 255, 255, 255], [3, 255, 255, 255, 255])
+    for n in 5u64 .. 17 {
+        let head: u8 = int.narrow((n - 4) * 4 + 3)
+        let mut low: Bytes = list.new()
+        list.fill(mut low, n - 1, 0)
+        list.push(mut low, 1)
+        let mut high: Bytes = list.new()
+        list.fill(mut high, n, 255)
+        for magnitude in [low, high] {
+            let mut wire: Bytes = [head]
+            list.append(mut wire, magnitude)
+            width_case(magnitude, wire)
+        }
+    }
+}
+
+/// should_avoid_overlapping_definition: the largest value of each mode written in the next one.
+@test
+fn parity_compact_overlaps() {
+    for width in [1u64, 2u64, 4u64, 8u64, 16u64] {
+        assert(read_width([253, 0], width) == Error(NonCanonical))
+        assert(read_width([254, 255, 0, 0], width) == Error(NonCanonical))
+        if width >= 4 {
+            assert(read_width([3, 255, 255, 255, 63], width) == Error(NonCanonical))
+        }
+        for n in 5u64 .. width + 1 {
+            let mut wire: Bytes = [int.narrow((n - 4) * 4 + 3)]
+            list.fill(mut wire, n - 1, 255)
+            list.push(mut wire, 0)
+            assert(read_width(wire, width) == Error(NonCanonical))
+        }
+    }
+}
+
+fn wire_case[T: key](
+    wire: Bytes,
+    x: T,
+    read: scoped fn(mut scale.Reader) -> Result[T, scale.Error],
+    write: scoped fn(mut scale.Writer, T) -> Result[(), scale.Error],
+) {
+    let cap = scale.limits()
+    assert(result.unwrap(scale.decode(wire, cap, read)) == x)
+    assert(scale.encode(x, cap, write) == Ok(clone(wire)))
+}
+
+/// Literal rows of codec.rs and bit_vec.rs.
+@test
+fn parity_values() {
+    let numbers: List[i16] = [0, 1, -1, 2, -2, 3, -3]
+    let flags_list: List[Option[bool]] = [Some(true), Some(false), None]
+    let titles: List[String] = ["Hamlet", "Война и мир", "三国演义", "أَلْف لَيْلَة وَلَيْلَة\u{200E}"]
+    wire_case(b"\x34Hello, World!", "Hello, World!", scale.text, scale.put_text)
+    wire_case(
+        b"\x1c\x00\x00\x01\x00\xff\xff\x02\x00\xfe\xff\x03\x00\xfd\xff",
+        numbers,
+        fn(mut r) -> Result[List[i16], scale.Error] {
+            scale.sequence(mut r, signed)
+        },
+        fn(mut w, x) -> Result[(), scale.Error] {
+            scale.put_sequence(mut w, x, put_signed)
+        },
+    )
+    wire_case(
+        b"\x0c\x01\x02\x00",
+        flags_list,
+        fn(mut r) -> Result[List[Option[bool]], scale.Error] {
+            scale.sequence(mut r, scale.option_bool)
+        },
+        fn(mut w, x) -> Result[(), scale.Error] {
+            scale.put_sequence(mut w, x, scale.put_option_bool)
+        },
+    )
+    wire_case(
+        b"\x10\x18Hamlet\x50\xd0\x92\xd0\xbe\xd0\xb9\xd0\xbd\xd0\xb0 \xd0\xb8 \xd0\xbc\xd0\xb8\xd1\x80\x30\xe4\xb8\x89\xe5\x9b\xbd\xe6\xbc\x94\xe4\xb9\x89\xbc\xd8\xa3\xd9\x8e\xd9\x84\xd9\x92\xd9\x81 \xd9\x84\xd9\x8e\xd9\x8a\xd9\x92\xd9\x84\xd9\x8e\xd8\xa9 \xd9\x88\xd9\x8e\xd9\x84\xd9\x8e\xd9\x8a\xd9\x92\xd9\x84\xd9\x8e\xd8\xa9\xe2\x80\x8e",
+        titles,
+        fn(mut r) -> Result[List[String], scale.Error] {
+            scale.sequence(mut r, scale.text)
+        },
+        fn(mut w, x) -> Result[(), scale.Error] {
+            scale.put_sequence(mut w, x, scale.put_text)
+        },
+    )
+    let flags = result
+        .unwrap(scale.decode(
+        [48, 31, 11],
+        scale.limits(),
+        fn(mut r) -> Result[scale.Bits, scale.Error] {
+            scale.bits(mut r, 1)
+        },
+    ))
+    let expected: List[
+        bool,
+    ] = [true, true, true, true, true, false, false, false, true, true, false, true]
+    for i in 0u64 .. 12 {
+        assert(scale.bit(flags, 1, false, i) == Ok(expected[i]))
+    }
+}

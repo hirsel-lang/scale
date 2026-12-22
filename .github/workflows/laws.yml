@@ -18,3 +18,40 @@ jobs:
     with:
       # Tests run in fresh directories, so the suite reads its corpus through a bound fixture.
       tests: . --grant Fs --fixture tests=tests
+      required: |
+        hirsel.ai/scale@1/wire/flags
+        hirsel.ai/scale@1/wire/canonical
+        hirsel.ai/scale@1/wire/nonminimal
+        hirsel.ai/scale@1/wire/big_mode
+        hirsel.ai/scale@1/wire/options
+        hirsel.ai/scale@1/wire/exact_limits
+        hirsel.ai/scale@1/wire/storage
+        hirsel.ai/scale@1/wire/results_and_tuples
+        hirsel.ai/scale@1/wire/wide_words
+        hirsel.ai/scale@1/wire/zero_width_encoding
+        hirsel.ai/scale@1/wire/compact_canonical_sweep
+        hirsel.ai/scale@1/wire/wide_compact_canonical_sweep
+        hirsel.ai/scale@1/wire/tag_domains
+        hirsel.ai/scale@1/wire/hostile_lengths
+        hirsel.ai/scale@1/wire/invalid_utf8
+        hirsel.ai/scale@1/wire/parity_compact_by_width
+        hirsel.ai/scale@1/wire/parity_compact_overlaps
+        hirsel.ai/scale@1/wire/parity_values
+        hirsel.ai/scale@1/metadata/portable_registry
+        hirsel.ai/scale@1/metadata/malformed_graphs
+        hirsel.ai/scale@1/metadata/recursive_values
+        hirsel.ai/scale@1/metadata/recursive_tree
+        hirsel.ai/scale@1/metadata/generated_round_trip
+        hirsel.ai/scale@1/metadata/static_and_dynamic_scalars
+        hirsel.ai/scale@1/metadata/bit_sequences
+        hirsel.ai/scale@1/metadata/sparse_index
+        hirsel.ai/scale@1/metadata/offline_source
+        hirsel.ai/scale@1/metadata/every_prefix_truncates
+        hirsel.ai/scale@1/metadata/variant_index_domain
+        hirsel.ai/scale@1/metadata/deep_nesting
+        hirsel.ai/scale@1/metadata/malformed_definitions
+        hirsel.ai/scale@1/metadata/scale_info_enum
+        hirsel.ai/scale@1/metadata/scale_info_compact_targets
+        hirsel.ai/scale@1/fixture/generator_reproduces_fixture
+      floors: >-
+        {". --grant Fs --fixture tests=tests": 34}

@@ -187,3 +187,28 @@ pub fn read_13(mut r: scale.Reader) -> Result[Type13, scale.Error] {
 pub fn write_13(mut w: scale.Writer, x: Type13) -> Result[(), scale.Error] {
     scale.put_u256(mut w, x.value)
 }
+
+pub type Type14 {
+    f0: Type0
+}
+
+pub fn read_14(mut r: scale.Reader) -> Result[Type14, scale.Error] {
+    Ok(Type14(f0: scale.read(mut r, read_0)?))
+}
+
+pub fn write_14(mut w: scale.Writer, x: Type14) -> Result[(), scale.Error] {
+    scale.write(mut w, x.f0, write_0)?
+    Ok(())
+}
+
+pub type Type15 {
+    value: Bytes
+}
+
+pub fn read_15(mut r: scale.Reader) -> Result[Type15, scale.Error] {
+    Ok(Type15(value: scale.compact_bytes(mut r, 1)?))
+}
+
+pub fn write_15(mut w: scale.Writer, x: Type15) -> Result[(), scale.Error] {
+    scale.put_compact_bytes(mut w, x.value, 1)
+}
