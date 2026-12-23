@@ -219,10 +219,10 @@ fn sparse_index() {
 fn offline_source() {
     let text = result.unwrap(schema.main())
     let code = string.as_bytes(text)
-    assert(std.list.find_slice(code, b"pub fn read_5") != None)
-    assert(std.list.find_slice(code, b"pub fn write_5") != None)
-    assert(std.list.find_slice(code, b"scale_info") == None)
-    assert(std.list.find_slice(code, b"Registry") == None)
+    assert(std.list.find_bytes(code, 0, b"pub fn read_5") != None)
+    assert(std.list.find_bytes(code, 0, b"pub fn write_5") != None)
+    assert(std.list.find_bytes(code, 0, b"scale_info") == None)
+    assert(std.list.find_bytes(code, 0, b"Registry") == None)
 }
 
 @test
