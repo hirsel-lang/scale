@@ -384,6 +384,67 @@ fn bytes_list(mut r: scale.Reader) -> Result[List[u8], scale.Error] {
     scale.sequence(mut r, scale.tag)
 }
 
+type Record: key {
+    id: u32,
+    amount: u64,
+    live: bool,
+    name: Bytes
+}
+
+fn record(mut r: scale.Reader) -> Result[Record, scale.Error] {
+    let id: u32 = scale.read(mut r, scale.integer)?
+    let amount = scale.read(mut r, scale.compact)?
+    let live = scale.read(mut r, scale.boolean)?
+    let name = scale.read(mut r, scale.blob)?
+    Ok(Record(id, amount, live, name: take name))
+}
+
+fn records(mut r: scale.Reader) -> Result[List[Record], scale.Error] {
+    scale.sequence(mut r, record)
+}
+
+@test
+fn record_sequences() {
+    let mut wire: Bytes = [24]
+    list.append(mut wire, [1, 2, 3, 4, 252, 1, 0])
+    list.append(mut wire, [2, 0, 0, 0, 1, 1, 0, 8, 0, 255])
+    list.append(mut wire, [3, 0, 0, 0, 2, 0, 1, 0, 1, 4, 17])
+    list.append(mut wire, [4, 0, 0, 0, 7, 0, 0, 0, 0, 1, 0, 1, 1])
+    let mut name: Bytes = list.new()
+    for i in 0u64 .. 64 {
+        list.push(mut name, int.narrow(i))
+    }
+    list.append(mut wire, name)
+    list.append(mut wire, [5, 0, 0, 0, 3, 0, 0, 0, 64, 1, 0])
+    list.append(mut wire, [6, 0, 0, 0, 19, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0])
+    let expected: List[Record] = [
+        Record(id: 0x04030201, amount: 63, live: true, name: []),
+        Record(id: 2, amount: 64, live: false, name: [0, 255]),
+        Record(id: 3, amount: 16384, live: true, name: [17]),
+        Record(id: 4, amount: 4294967296, live: false, name: take name),
+        Record(id: 5, amount: 1073741824, live: true, name: []),
+        Record(id: 6, amount: int.U64_MAX, live: false, name: []),
+    ]
+    let n = list.len(wire)
+    let cap = scale.Limits(bytes_max: n, items: 31, depth: 3)
+    assert(scale.decode(wire, cap, records) == Ok(clone(expected)))
+    for i in 0u64 .. n {
+        assert(scale.decode(list.slice(wire, 0, i), cap, records) == Error(Truncated))
+        let short = scale.Limits(bytes_max: i, items: 31, depth: 3)
+        assert(scale.decode(wire, short, records) == Error(ByteLimit))
+    }
+    let few = scale.Limits(bytes_max: n, items: 30, depth: 3)
+    assert(scale.decode(wire, few, records) == Error(ItemLimit))
+    let shallow = scale.Limits(bytes_max: n, items: 31, depth: 2)
+    assert(scale.decode(wire, shallow, records) == Error(DepthLimit))
+    list.push(mut wire, 99)
+    assert(scale.decode_prefix(wire, cap, records) == Ok((take expected, n)))
+    assert(scale.decode(wire, cap, records) == Error(Trailing(n)))
+    let open = scale.Limits(bytes_max: int.U64_MAX, items: int.U64_MAX, depth: 3)
+    assert(scale.decode([3, 255, 255, 255, 255, 0], open, records) == Error(Truncated))
+    assert(scale.decode([20], cap, units) == Ok([(), (), (), (), ()]))
+}
+
 @test
 fn hostile_lengths() {
     // Unbounded budgets: a huge declared length over a few bytes of input

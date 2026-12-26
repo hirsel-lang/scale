@@ -34,6 +34,7 @@ jobs:
         hirsel.ai/scale@1/wire/compact_canonical_sweep
         hirsel.ai/scale@1/wire/wide_compact_canonical_sweep
         hirsel.ai/scale@1/wire/tag_domains
+        hirsel.ai/scale@1/wire/record_sequences
         hirsel.ai/scale@1/wire/hostile_lengths
         hirsel.ai/scale@1/wire/invalid_utf8
         hirsel.ai/scale@1/wire/parity_compact_by_width
@@ -56,4 +57,4 @@ jobs:
         hirsel.ai/scale@1/metadata/scale_info_compact_targets
         hirsel.ai/scale@1/fixture/generator_reproduces_fixture
       floors: >-
-        {". --grant Fs --fixture tests=tests": 34}
+        {". --grant Fs --fixture tests=tests": 35}

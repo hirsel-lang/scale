@@ -26,9 +26,11 @@ at depth one. Use `read` and `write` for each child of a custom product or
 variant. The combinators `optional`, `outcome`, `pair`, `array` and `sequence`
 do this themselves. Tags and lengths belong to the enclosing item. A blob,
 text string or packed bit sequence is one value. A sequence of elements
-charges each element, including every zero-byte unit. Counts are checked
-before iteration and lists grow as elements arrive. Discard a reader after
-an error. Keep recursive static codecs within a sensible stack depth.
+charges each element, including every zero-byte unit. After checking the
+count, the decoder may reserve the list in advance when its logical size
+fits within twice the remaining input budget. Otherwise the list grows as
+elements arrive. Discard a reader after an error. Keep recursive static
+codecs within a sensible stack depth.
 
 - `integer` and `put_integer` use the selected signed or unsigned width in
   little-endian order. The four wide records expose 16 or 32 exact bytes in

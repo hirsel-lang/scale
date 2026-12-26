@@ -85,9 +85,9 @@ pkg fn end(mut r: Reader) {
 }
 
 pub fn read[T](mut r: Reader, body: scoped fn(mut Reader) -> Result[T, Error]) -> Result[T, Error] {
-    begin(mut r)?
+    enter(mut r.budget)?
     let x = body(mut r)?
-    end(mut r)
+    r.budget.depth += 1
     Ok(take x)
 }
 
@@ -284,7 +284,10 @@ fn compact_head(mut r: Reader) -> Result[(u64, u64), Error] {
                 r.at += 4
                 return Ok((0, x))
             },
-            _ => (),
+            _ => {
+                r.at += 1
+                return Ok(((x & 63) + 4, 0))
+            },
         }
     }
     let b: u64 = int.widen(tag(mut r)?)
@@ -341,6 +344,13 @@ pub fn compact(mut r: Reader) -> Result[u64, Error] {
 }
 
 pub fn count(mut r: Reader) -> Result[u64, Error] {
+    if r.at < r.end {
+        let b = r.data[r.at]
+        if b & 3 == 0 {
+            r.at += 1
+            return Ok(int.widen(b >> 2))
+        }
+    }
     let x = compact(mut r)?
     if x > 4294967295 {
         return Error(Overflow)
@@ -470,10 +480,14 @@ pub fn array[T](
 ) -> Result[List[T], Error] {
     check_count(r, n)?
     let mut xs: List[T] = list.new()
+    let half_width = std.order.max(1u64, (bytes[T] + 1) / 2)
+    if n > 4 && n <= (r.end - r.at) / half_width {
+        let _ = list.try_reserve(mut xs, n)
+    }
     for _ in 0u64 .. n {
-        begin(mut r)?
+        enter(mut r.budget)?
         list.push(mut xs, item(mut r)?)
-        end(mut r)
+        r.budget.depth += 1
     }
     Ok(take xs)
 }
