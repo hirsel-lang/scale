@@ -336,7 +336,7 @@ pub fn validate(take nodes: List[Node]) -> Result[Registry, scale.Error] {
             Primitive(code) => if code >= 3 && code <= 8 {
                 incoming[i] = 1u64 << int.widen(code - 3)
             },
-            _ => (),
+            Variants(..) | Sequence(..) | BitSequence(..) => (),
         }
     }
     if seen != n {
@@ -355,7 +355,7 @@ pub fn validate(take nodes: List[Node]) -> Result[Registry, scale.Error] {
             Compact(id) => if incoming[id] == 0 {
                 return Error(BadType)
             },
-            _ => (),
+            Variants(..) | Sequence(..) | Array(..) | Primitive(..) | BitSequence(..) => (),
         }
     }
     Ok(Registry(nodes: take nodes, widths: take incoming))
@@ -460,7 +460,7 @@ fn child_id(nodes: List[Node], f: Frame) -> Result[u64, scale.Error] {
         Variants(arms) => Ok(arms[f.arm].fields[f.next].id),
         Array(_, id) => Ok(id),
         Sequence(id) => Ok(id),
-        _ => Error(BadType),
+        Primitive(..) | Compact(..) | BitSequence(..) => Error(BadType),
     }
 }
 
