@@ -417,7 +417,9 @@ fn record_sequences() {
     list.append(mut wire, name)
     list.append(mut wire, [5, 0, 0, 0, 3, 0, 0, 0, 64, 1, 0])
     list.append(mut wire, [6, 0, 0, 0, 19, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0])
-    let expected: List[Record] = [
+    let expected: List[
+        Record,
+    ] = [
         Record(id: 0x04030201, amount: 63, live: true, name: []),
         Record(id: 2, amount: 64, live: false, name: [0, 255]),
         Record(id: 3, amount: 16384, live: true, name: [17]),
