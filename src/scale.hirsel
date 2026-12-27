@@ -213,9 +213,7 @@ pub fn put_integer[T: integer](mut w: Writer, x: T) -> Result[(), Error] {
     }
     w.remaining -= bytes[T]
     if !w.sizing {
-        for i in 0u64 .. bytes[T] {
-            list.push(mut w.data, int.truncate(x >> int.truncate(i * 8)))
-        }
+        list.put_word_le(mut w.data, x)
     }
     Ok(())
 }
@@ -401,21 +399,31 @@ pub fn compact_bytes(mut r: Reader, width: u64) -> Result[Bytes, Error] {
 
 pub fn put_compact(mut w: Writer, x: u64) -> Result[(), Error] {
     if x < 64 {
-        return put_tag(mut w, int.narrow(x << 2))
+        return put_integer(mut w, (int.truncate(x << 2) : u8))
     }
     if x < 16384 {
-        return put_integer(mut w, (int.narrow((x << 2) | 1) : u16))
+        return put_integer(mut w, (int.truncate((x << 2) | 1) : u16))
     }
     if x < 1073741824 {
-        return put_integer(mut w, (int.narrow((x << 2) | 2) : u32))
+        return put_integer(mut w, (int.truncate((x << 2) | 2) : u32))
     }
-    let mut n = 4u64
-    while n < 8 && (x >> (8 * n)) != 0 {
-        n += 1
+    let n: u64 = 8 - int.widen(int.leading_zeros(x) >> 3)
+    if n + 1 > w.remaining {
+        return Error(ByteLimit)
     }
-    put_tag(mut w, int.narrow((n - 4) * 4 + 3))?
-    for i in 0u64 .. n {
-        put_tag(mut w, int.truncate(x >> (8 * i)))?
+    w.remaining -= n + 1
+    if !w.sizing {
+        let head: u8 = int.truncate((n - 4) * 4 + 3)
+        if n == 8 {
+            list.put_word_le(mut w.data, head)
+            list.put_word_le(mut w.data, x)
+        } else {
+            let at = list.len(w.data)
+            list.put_word_le(mut w.data, (x << 8) | int.widen(head))
+            if n < 7 {
+                list.truncate(mut w.data, at + n + 1)
+            }
+        }
     }
     Ok(())
 }
