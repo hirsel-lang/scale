@@ -226,6 +226,18 @@ fn wide_words() {
     assert(scale.encode(b, cap, scale.put_i128) == Ok(clone(half)))
     assert(scale.encode(c, cap, scale.put_u256) == Ok(clone(raw)))
     assert(result.err(scale.decode(half, cap, scale.read_i256)) == Some(Truncated))
+    let (e, used) = result.unwrap(scale.decode_prefix(raw, cap, scale.read_u128))
+    assert(e.le == a.le && used == 16)
+    assert(scale.size(a, cap, scale.put_u128) == Ok(16))
+    for i in 0u64 .. 16 {
+        let cut = scale.Limits(bytes_max: i, items: 1, depth: 1)
+        assert(
+            result.err(scale.decode(list.slice(raw, 0, i), cap, scale.read_u128))
+                == Some(Truncated),
+        )
+        assert(result.err(scale.decode(raw, cut, scale.read_i128)) == Some(ByteLimit))
+        assert(scale.encode(a, cut, scale.put_u128) == Error(ByteLimit))
+    }
     assert(scale.encode(d, cap, scale.put_i256) == Ok(clone(raw)))
 }
 
@@ -256,16 +268,104 @@ fn zero_width_encoding() {
     )
 }
 
-// Canonical uniqueness: the independent encoder is the oracle. A compact
-// decode yields x exactly when put_compact(x) reproduces the input byte for
-// byte; every other well-formed input in the mode is NonCanonical.
-fn compact_law(input: Bytes, x: u64) {
-    let cap = scale.limits()
-    if result.unwrap(scale.encode(x, cap, scale.put_compact)) == input {
-        assert(scale.decode(input, cap, scale.compact) == Ok(x))
-    } else {
-        assert(scale.decode(input, cap, scale.compact) == Error(NonCanonical))
+fn zero_extended(x: u64) -> Bytes {
+    let mut raw: Bytes = list.new()
+    list.put_word_le(mut raw, x)
+    list.fill(mut raw, 8, 0)
+    raw
+}
+
+fn narrow(mut r: scale.Reader) -> Result[Bytes, scale.Error] {
+    Ok(zero_extended(scale.compact(mut r)?))
+}
+
+fn wide(mut r: scale.Reader) -> Result[Bytes, scale.Error] {
+    let x = scale.compact_u128(mut r)?
+    Ok(clone(inline.as_list(x.le)))
+}
+
+fn wide_bytes(mut r: scale.Reader) -> Result[Bytes, scale.Error] {
+    scale.compact_bytes(mut r, 16)
+}
+
+fn put_wide(mut w: scale.Writer, raw: Bytes) -> Result[(), scale.Error] {
+    let mut x = scale.U128(le: [0; 16])
+    for i in 0u64 .. 16 {
+        x.le[i] = raw[i]
     }
+    scale.put_compact_u128(mut w, x)
+}
+
+fn put_wide_bytes(mut w: scale.Writer, raw: Bytes) -> Result[(), scale.Error] {
+    scale.put_compact_bytes(mut w, raw, 16)
+}
+
+// `input` spells the 16 byte magnitude `raw` in one of the modes. The spelling is canonical
+// when it is `shortest` bytes long, whatever follows it.
+fn compact_law(input: Bytes, raw: Bytes, shortest: u64) {
+    let cap = scale.limits()
+    let n = list.len(input)
+    let expected: Result[(Bytes, u64), scale.Error] = if n == shortest {
+        Ok((clone(raw), n))
+    } else {
+        Error(NonCanonical)
+    }
+    for behind in [0u64, 20u64] {
+        let mut data = clone(input)
+        list.fill(mut data, behind, 255)
+        assert(scale.decode_prefix(data, cap, wide) == expected)
+        assert(scale.decode_prefix(data, cap, wide_bytes) == expected)
+        if n > 9 {
+            assert(scale.decode_prefix(data, cap, narrow) == Error(Overflow))
+        } else {
+            assert(scale.decode_prefix(data, cap, narrow) == expected)
+        }
+    }
+    if n == shortest {
+        assert(scale.encode(raw, cap, put_wide) == Ok(clone(input)))
+        assert(scale.encode(raw, cap, put_wide_bytes) == Ok(clone(input)))
+    }
+}
+
+fn shortest(x: u64) -> u64 {
+    if x < 64 {
+        return 1
+    }
+    if x < 16384 {
+        return 2
+    }
+    if x < 1073741824 {
+        return 4
+    }
+    let mut n = 4u64
+    while n < 8 && x >> (8 * n) > 0 {
+        n += 1
+    }
+    n + 1
+}
+
+// Every budget and every input that ends inside `input`, on both sides.
+fn compact_cuts(input: Bytes, raw: Bytes) {
+    let n = list.len(input)
+    let mut data = clone(input)
+    list.fill(mut data, 20, 255)
+    for i in 0u64 .. n {
+        let cap = scale.Limits(bytes_max: i, items: 1, depth: 1)
+        assert(scale.decode(list.slice(input, 0, i), scale.limits(), wide) == Error(Truncated))
+        assert(scale.decode(data, cap, wide) == Error(ByteLimit))
+        assert(scale.encode(raw, cap, put_wide) == Error(ByteLimit))
+        assert(scale.size(raw, cap, put_wide) == Error(ByteLimit))
+        if n <= 9 {
+            assert(
+                scale.decode(list.slice(input, 0, i), scale.limits(), narrow) == Error(Truncated),
+            )
+            assert(scale.decode(data, cap, narrow) == Error(ByteLimit))
+        }
+    }
+    let cap = scale.Limits(bytes_max: n, items: 1, depth: 1)
+    assert(scale.decode_prefix(data, cap, wide) == Ok((clone(raw), n)))
+    assert(scale.encode(raw, cap, put_wide) == Ok(clone(input)))
+    assert(scale.size(raw, cap, put_wide) == Ok(n))
 }
 
 @test
@@ -274,7 +374,8 @@ fn compact_canonical_sweep() {
     for lo in 0u64 .. 64 {
         for hi in 0u64 .. 256 {
             let b0 = (lo << 2) | 1
-            compact_law([int.narrow(b0), int.narrow(hi)], (b0 | (hi << 8)) >> 2)
+            let x = (b0 | (hi << 8)) >> 2
+            compact_law([int.narrow(b0), int.narrow(hi)], zero_extended(x), shortest(x))
         }
     }
     // Four-byte mode: every first byte with mode bits 10, sparse middles.
@@ -285,7 +386,8 @@ fn compact_canonical_sweep() {
                 let word = b0 | (mid << 8) | (mid << 16) | (hi << 24)
                 compact_law(
                     [int.narrow(b0), int.narrow(mid), int.narrow(mid), int.narrow(hi)],
-                    word >> 2,
+                    zero_extended(word >> 2),
+                    shortest(word >> 2),
                 )
             }
         }
@@ -302,7 +404,7 @@ fn compact_canonical_sweep() {
                 }
                 list.push(mut input, int.narrow(top))
                 x |= top << (8 * (n - 1))
-                compact_law(input, x)
+                compact_law(input, zero_extended(x), shortest(x))
             }
         }
     }
@@ -316,35 +418,35 @@ fn wide_compact_canonical_sweep() {
         for top in 0u64 .. 256 {
             let mut input: Bytes = [int.narrow((n - 4) * 4 + 3)]
             let mut raw: Bytes = list.new()
-            for _ in 0u64 .. n - 1 {
-                list.push(mut input, 165)
-                list.push(mut raw, 165)
+            for i in 0u64 .. n - 1 {
+                list.push(mut input, int.narrow(165 + i))
+                list.push(mut raw, int.narrow(165 + i))
             }
             list.push(mut input, int.narrow(top))
             list.push(mut raw, int.narrow(top))
             list.fill(mut raw, width - n, 0)
-            let encoded = result
-                .unwrap(scale.encode(
-                raw,
-                cap,
-                fn(mut w, x) -> Result[(), scale.Error] {
-                    scale.put_compact_bytes(mut w, x, width)
-                },
-            ))
-            let decoded = scale.decode(
+            let minimal = if n == 4 {
+                top >= 64
+            } else {
+                top > 0
+            }
+            compact_law(
                 input,
-                cap,
-                fn(mut r) -> Result[Bytes, scale.Error] {
-                    scale.compact_bytes(mut r, width)
+                raw,
+                if minimal {
+                    n + 1
+                } else {
+                    0
                 },
             )
-            if encoded == input {
-                assert(decoded == Ok(clone(raw)))
-            } else {
-                assert(decoded == Error(NonCanonical))
+            if top == 64 {
+                compact_cuts(input, raw)
             }
         }
     }
+    compact_cuts([252], zero_extended(63))
+    compact_cuts([253, 255], zero_extended(16383))
+    compact_cuts([254, 255, 255, 255], zero_extended(1073741823))
     // A u128 magnitude never fits in more than 16 bytes.
     let mut long: Bytes = [55]
     list.fill(mut long, 17, 1)
@@ -358,6 +460,8 @@ fn wide_compact_canonical_sweep() {
         )
             == Error(Overflow),
     )
+    assert(scale.decode(long, cap, wide) == Error(Overflow))
+    assert(scale.decode([55], cap, wide) == Error(Overflow))
 }
 
 fn unit_option(mut r: scale.Reader) -> Result[Option[()], scale.Error] {
@@ -502,7 +606,7 @@ fn read_width(wire: Bytes, width: u64) -> Result[Bytes, scale.Error] {
 /// magnitude is little endian without leading zeroes. Narrower integers refuse the value.
 fn width_case(magnitude: Bytes, wire: Bytes) {
     let n = list.len(magnitude)
-    for width in [1u64, 2u64, 4u64, 8u64, 16u64] {
+    for width in 1u64 .. 68 {
         if width < n {
             assert(read_width(wire, width) == Error(Overflow))
             continue
@@ -536,7 +640,7 @@ fn parity_compact_by_width() {
     width_case([255, 255, 255, 63], [254, 255, 255, 255])
     width_case([0, 0, 0, 64], [3, 0, 0, 0, 64])
     width_case([255, 255, 255, 255], [3, 255, 255, 255, 255])
-    for n in 5u64 .. 17 {
+    for n in 5u64 .. 68 {
         let head: u8 = int.narrow((n - 4) * 4 + 3)
         let mut low: Bytes = list.new()
         list.fill(mut low, n - 1, 0)
@@ -554,7 +658,7 @@ fn parity_compact_by_width() {
 /// should_avoid_overlapping_definition: the largest value of each mode written in the next one.
 @test
 fn parity_compact_overlaps() {
-    for width in [1u64, 2u64, 4u64, 8u64, 16u64] {
+    for width in 1u64 .. 68 {
         assert(read_width([253, 0], width) == Error(NonCanonical))
         assert(read_width([254, 255, 0, 0], width) == Error(NonCanonical))
         if width >= 4 {

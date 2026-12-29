@@ -36,8 +36,10 @@ codecs within a sensible stack depth.
   little-endian order. The four wide records expose 16 or 32 exact bytes in
   `le`, with signed values in two's complement.
 - `compact` accepts canonical values through u64. `count` restricts them to
-  u32. `compact_bytes` and `put_compact_bytes` take a width from 1 through 67
-  and use a zero-extended little-endian magnitude of exactly that width.
+  u32. `compact_u128` and `put_compact_u128` cover Compact<u128> with a `U128`
+  and need no list for it. `compact_bytes` and `put_compact_bytes` take a
+  width from 1 through 67 and use a zero-extended little-endian magnitude of
+  exactly that width.
 - `option_bool` is Parity's one-byte OptionBool. The tags 0, 1 and 2 mean
   absent, true and false. Ordinary `optional(mut r, scale.boolean)` consumes
   a presence tag and a separate Boolean when present.
