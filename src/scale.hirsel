@@ -621,11 +621,36 @@ pub fn put_array[T](
     if list.len(xs) != n {
         return Error(Invalid)
     }
+    put_values(mut w, xs, item)
+}
+
+fn put_values[T](
+    mut w: Writer,
+    xs: List[T],
+    item: scoped fn(mut Writer, T) -> Result[(), Error],
+) -> Result[(), Error] {
+    let n = list.len(xs)
     if n > w.budget.left {
         return Error(ItemLimit)
     }
+    if plain[T] {
+        return put_plain(mut w, xs, item)
+    }
     for x in xs {
         write(mut w, x, item)?
+    }
+    Ok(())
+}
+
+fn put_plain[T](
+    mut w: Writer,
+    xs: List[T],
+    item: scoped fn(mut Writer, T) -> Result[(), Error],
+) -> Result[(), Error] {
+    let mut i = 0u64
+    while i < list.len(xs) {
+        write(mut w, xs[i], item)?
+        i += 1
     }
     Ok(())
 }
@@ -636,7 +661,7 @@ pub fn put_sequence[T](
     item: scoped fn(mut Writer, T) -> Result[(), Error],
 ) -> Result[(), Error] {
     put_count(mut w, list.len(xs))?
-    put_array(mut w, xs, list.len(xs), item)
+    put_values(mut w, xs, item)
 }
 
 pub fn optional[T](

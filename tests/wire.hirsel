@@ -271,6 +271,57 @@ fn wide_words() {
     assert(scale.encode(d, cap, scale.put_i256) == Ok(clone(raw)))
 }
 
+fn put_sample(mut w: scale.Writer, value: (u64, Option[bool])) -> Result[(), scale.Error] {
+    let (n, flag) = value
+    scale.put_compact(mut w, n)?
+    scale.put_option_bool(mut w, flag)
+}
+
+fn put_samples(mut w: scale.Writer, xs: List[(u64, Option[bool])]) -> Result[(), scale.Error] {
+    scale.put_sequence(mut w, xs, put_sample)
+}
+
+fn put_partial(mut w: scale.Writer, xs: List[(u64, Option[bool])]) -> Result[(), scale.Error] {
+    assert(scale.put_array(mut w, xs, 4, put_sample) == Error(Invalid))
+    assert(scale.put_array(mut w, xs, 3, put_sample) == Error(ByteLimit))
+    assert(scale.write(mut w, (), scale.put_unit) == Error(DepthLimit))
+    scale.put_tag(mut w, 99)
+}
+
+fn put_names(mut w: scale.Writer, xs: List[String]) -> Result[(), scale.Error] {
+    scale.put_sequence(mut w, xs, scale.put_text)
+}
+
+@test
+fn array_writer_preserves_order_capacity_and_limits() {
+    let xs: List[(u64, Option[bool])] = [(63, None), (64, Some(true)), (int.U64_MAX, Some(false))]
+    let wire: Bytes = [12, 252, 0, 1, 1, 1, 19, 255, 255, 255, 255, 255, 255, 255, 255, 2]
+    let mut cap = scale.Limits(bytes_max: 16, items: 4, depth: 2)
+    assert(scale.size(xs, cap, put_samples) == Ok(16))
+    let out = result.unwrap(scale.encode(xs, cap, put_samples))
+    assert(out == wire && list.capacity(out) == 16)
+    for n in 0u64 .. 16 {
+        let short = scale.Limits(bytes_max: n, items: 4, depth: 2)
+        assert(scale.size(xs, short, put_samples) == Error(ByteLimit))
+        assert(scale.encode(xs, short, put_samples) == Error(ByteLimit))
+    }
+    cap.bytes_max = 6
+    assert(scale.size(xs, cap, put_partial) == Ok(6))
+    assert(scale.encode(xs, cap, put_partial) == Ok([252, 0, 1, 1, 1, 99]))
+    cap.bytes_max = 7
+    let names: List[String] = ["", "λ", "b"]
+    assert(scale.encode(names, cap, put_names) == Ok([12, 0, 8, 206, 187, 4, 98]))
+    assert(scale.size(names, cap, put_names) == Ok(7))
+    cap.items = 3
+    assert(scale.encode(xs, cap, put_samples) == Error(ItemLimit))
+    assert(scale.encode(names, cap, put_names) == Error(ItemLimit))
+    cap.items = 4
+    cap.depth = 1
+    assert(scale.encode(xs, cap, put_samples) == Error(DepthLimit))
+    assert(scale.encode(names, cap, put_names) == Error(DepthLimit))
+    assert(scale.encode([], cap, put_samples) == Ok([0]))
+}
+
 @test
 fn zero_width_encoding() {
     let cap = scale.Limits(bytes_max: 1, items: 4, depth: 2)
