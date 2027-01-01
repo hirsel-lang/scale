@@ -37,21 +37,27 @@ fn enter(mut b: Budget) -> Result[(), Error] {
     Ok(())
 }
 
-pub opaque scoped type Reader {
+scoped type Input {
     data: View[Bytes],
-    at: u64,
     bytes_max: u64,
+}
+
+pub opaque scoped type Reader {
+    source: Input,
+    at: u64,
     budget: Budget
 } parts {
-    input = {data, bytes_max},
+    input = source,
     cursor = at,
 }
 
 pub fn reader(input: Bytes, cap: Limits) -> Reader in input {
     Reader(
-        data: list.slice(input, 0, std.order.min(list.len(input), cap.bytes_max)),
+        source: Input(
+            data: list.slice(input, 0, std.order.min(list.len(input), cap.bytes_max)),
+            bytes_max: cap.bytes_max,
+        ),
         at: 0,
-        bytes_max: cap.bytes_max,
         budget: Budget(left: cap.items, depth: cap.depth),
     )
 }
@@ -114,44 +120,42 @@ pub fn decode[T](
 }
 
 pub fn span(mut r: Reader {input, mut cursor}, n: u64) -> Result[View[Bytes], Error] in r.input {
-    if n > list.len(r.data) - r.at {
-        return Error(refusal(r.at, r.bytes_max, n))
+    if n > list.len(r.source.data) - r.at {
+        return Error(refusal(r.at, r.source.bytes_max, n))
     }
     let at = r.at
     r.at += n
-    Ok(list.slice(r.data, at, at + n))
+    Ok(list.slice(r.source.data, at, at + n))
 }
 
-// Taking the fields apart lets this stand in its callers. A lent reader would have to be a call.
-fn load[T: integer](data: Bytes, mut at: u64, bytes_max: u64) -> Result[T, Error] noalloc {
-    if bytes[T] > list.len(data) - at {
-        Error(refusal(at, bytes_max, bytes[T]))
-    } else {
-        let x: T = list.word_le(data, at)
-        at += bytes[T]
-        Ok(x)
+fn read_int[T: integer](input: Input, mut at: u64) -> Result[T, Error] noalloc {
+    if bytes[T] > list.len(input.data) - at {
+        return Error(refusal(at, input.bytes_max, bytes[T]))
     }
+    let x: T = list.word_le(input.data, at)
+    at += bytes[T]
+    Ok(x)
 }
 
-pub fn integer[T: integer](mut r: Reader {input, mut cursor}) -> Result[T, Error] noalloc {
-    load(r.data, mut r.at, r.bytes_max)
-}
-
-fn read_tag(data: Bytes, mut at: u64, bytes_max: u64) -> Result[u8, Error] noalloc {
-    if at >= list.len(data) {
-        return Error(refusal(at, bytes_max, 1))
+fn read_tag(input: Input, mut at: u64) -> Result[u8, Error] noalloc {
+    if at >= list.len(input.data) {
+        return Error(refusal(at, input.bytes_max, 1))
     }
-    let b = data[at]
+    let b = input.data[at]
     at += 1
     Ok(b)
 }
 
+pub fn integer[T: integer](mut r: Reader {input, mut cursor}) -> Result[T, Error] noalloc {
+    read_int(r.source, mut r.at)
+}
+
 pub fn tag(mut r: Reader {input, mut cursor}) -> Result[u8, Error] noalloc {
-    read_tag(r.data, mut r.at, r.bytes_max)
+    read_tag(r.source, mut r.at)
 }
 
 pub fn boolean(mut r: Reader {input, mut cursor}) -> Result[bool, Error] noalloc {
-    let b = read_tag(r.data, mut r.at, r.bytes_max)?
+    let b = tag(mut r)?
     if b > 1 {
         return Error(Invalid)
     }
@@ -159,7 +163,7 @@ pub fn boolean(mut r: Reader {input, mut cursor}) -> Result[bool, Error] noalloc
 }
 
 pub fn option_bool(mut r: Reader {input, mut cursor}) -> Result[Option[bool], Error] noalloc {
-    let b = read_tag(r.data, mut r.at, r.bytes_max)?
+    let b = tag(mut r)?
     if b == 0 {
         return Ok(None)
     }
@@ -300,29 +304,29 @@ fn small_compact(word: u32, mut at: u64) -> Result[u64, Error] noalloc {
     }
 }
 
-fn compact_head(mut r: Reader {input, mut cursor}) -> Result[(u64, u64), Error] {
-    if list.len(r.data) - r.at >= 4 {
-        let word: u32 = list.word_le(r.data, r.at)
+fn compact_head(input: Input, mut at: u64) -> Result[(u64, u64), Error] noalloc {
+    if list.len(input.data) - at >= 4 {
+        let word: u32 = list.word_le(input.data, at)
         if word & 3 == 3 {
-            r.at += 1
+            at += 1
             return Ok((int.widen((word >> 2) & 63) + 4, 0))
         }
-        return Ok((0, small_compact(word, mut r.at)?))
+        return Ok((0, small_compact(word, mut at)?))
     }
-    let b: u64 = int.widen(tag(mut r)?)
+    let b: u64 = int.widen(read_tag(input, mut at)?)
     let low = b >> 2
     match b & 3 {
         0 => Ok((0, low)),
         1 => {
-            let x = low | (int.widen(tag(mut r)?) << 6)
+            let x = low | (int.widen(read_tag(input, mut at)?) << 6)
             if x < 64 {
                 return Error(NonCanonical)
             }
             Ok((0, x))
         },
         2 => {
-            let next: u64 = int.widen(tag(mut r)?)
-            let high: u16 = integer(mut r)?
+            let next: u64 = int.widen(read_tag(input, mut at)?)
+            let high: u16 = read_int(input, mut at)?
             let x = low | (next << 6) | (int.widen(high) << 14)
             if x < 16384 {
                 return Error(NonCanonical)
@@ -341,84 +345,73 @@ fn magnitude(mut r: Reader {input, mut cursor}, n: u64) -> Result[View[Bytes], E
     Ok(raw)
 }
 
-fn low_bytes(word: u64, n: u64) -> u64 noalloc {
-    word & (0xFFFFFFFFFFFFFFFFu64 >> (64 - 8 * n))
-}
-
-fn compact_tail(mut r: Reader {input, mut cursor}, width: u64) -> Result[(u64, u64), Error] {
-    let (n, x) = checked_head(mut r, width)?
-    let mut low = x
-    let mut high = 0u64
-    if n > 0 {
-        let raw = magnitude(mut r, n)?
-        for i in 0u64 .. n {
-            let b: u64 = int.widen(raw[i])
-            if i < 8 {
-                low |= b << (8 * i)
-            } else {
-                high |= b << (8 * i - 64)
-            }
+fn compact_tail(input: Input, mut pos: u64, width: u64) -> Result[U128, Error] noalloc {
+    let remaining = list.len(input.data) - pos
+    if remaining < 4 {
+        let (n, x) = compact_head(input, mut pos)?
+        if n > width {
+            return Error(Overflow)
         }
-    }
-    Ok((low, high))
-}
-
-pub fn compact(mut r: Reader {input, mut cursor}) -> Result[u64, Error] {
-    if list.len(r.data) - r.at < 9 {
-        let (x, _) = compact_tail(mut r, 8)?
-        return Ok(x)
-    }
-    let word: u32 = list.word_le(r.data, r.at)
-    if word & 3 != 3 {
-        return small_compact(word, mut r.at)
-    }
-    let n: u64 = int.widen((word >> 2) & 63) + 4
-    if n > 8 {
-        return Error(Overflow)
-    }
-    let next: u64 = list.word_le(r.data, r.at + 1)
-    let x = low_bytes(next, n)
-    if x < 1073741824 || x >> (8 * n - 8) == 0 {
-        return Error(NonCanonical)
-    }
-    r.at += n + 1
-    Ok(x)
-}
-
-pub fn compact_u128(mut r: Reader {input, mut cursor}) -> Result[U128, Error] {
-    if list.len(r.data) - r.at < 17 {
-        let (low, high) = compact_tail(mut r, 16)?
-        return Ok(U128(le: from_words(low, high)))
-    }
-    let word: u32 = list.word_le(r.data, r.at)
-    if word & 3 != 3 {
-        let x = small_compact(word, mut r.at)?
+        if n != 0 {
+            return Error(refusal(pos, input.bytes_max, n))
+        }
         return Ok(U128(le: from_words(x, 0)))
     }
-    let n: u64 = int.widen((word >> 2) & 63) + 4
-    if n > 16 {
+    let n: u64 = int.widen(input.data[pos] >> 2) + 4
+    if n > width {
         return Error(Overflow)
     }
-    let mut low: u64 = list.word_le(r.data, r.at + 1)
-    let mut high = 0u64
-    if n > 8 {
-        high = low_bytes(list.word_le(r.data, r.at + 9), n - 8)
-        if high >> (8 * n - 72) == 0 {
+    let size = n + 1
+    if size > remaining {
+        return Error(refusal(pos, input.bytes_max, size))
+    }
+    let at = pos + 1
+    let end = pos + size
+    if n <= 8 {
+        let first: u32 = list.word_le(input.data, at)
+        let last: u32 = list.word_le(input.data, end - 4)
+        if last >> 24 == 0 || (n == 4 && last < 1073741824) {
             return Error(NonCanonical)
         }
-    } else {
-        low = low_bytes(low, n)
-        if low < 1073741824 || low >> (8 * n - 8) == 0 {
-            return Error(NonCanonical)
+        pos = end
+        let x: u64 = int.widen(first) | (int.widen(last) << (8 * n - 32))
+        return Ok(U128(le: from_words(x, 0)))
+    }
+    let low: u64 = list.word_le(input.data, at)
+    let last: u64 = list.word_le(input.data, end - 8)
+    if last >> 56 == 0 {
+        return Error(NonCanonical)
+    }
+    pos = end
+    Ok(U128(le: from_words(low, last >> (8 * (16 - n)))))
+}
+
+pub fn compact(mut r: Reader {input, mut cursor}) -> Result[u64, Error] noalloc {
+    if list.len(r.source.data) - r.at >= 4 {
+        let word: u32 = list.word_le(r.source.data, r.at)
+        if word & 3 != 3 {
+            return small_compact(word, mut r.at)
         }
     }
-    r.at += n + 1
-    Ok(U128(le: from_words(low, high)))
+    let x = compact_tail(r.source, mut r.at, 8)?
+    Ok(inline.word_le(x.le, 0))
+}
+
+pub fn compact_u128(mut r: Reader {input, mut cursor}) -> Result[U128, Error] noalloc {
+    if list.len(r.source.data) - r.at >= 4 {
+        let word: u32 = list.word_le(r.source.data, r.at)
+        if word & 3 != 3 {
+            let mut le: Inline[u8, 16] = [0; 16]
+            inline.set_word_le(mut le, 0, small_compact(word, mut r.at)?)
+            return Ok(U128(le))
+        }
+    }
+    compact_tail(r.source, mut r.at, 16)
 }
 
 pub fn count(mut r: Reader {input, mut cursor}) -> Result[u64, Error] {
-    if r.at < list.len(r.data) {
-        let b = r.data[r.at]
+    if r.at < list.len(r.source.data) {
+        let b = r.source.data[r.at]
         if b & 3 == 0 {
             r.at += 1
             return Ok(int.widen(b >> 2))
@@ -432,7 +425,7 @@ pub fn count(mut r: Reader {input, mut cursor}) -> Result[u64, Error] {
 }
 
 fn checked_head(mut r: Reader {input, mut cursor}, width: u64) -> Result[(u64, u64), Error] {
-    let (n, small) = compact_head(mut r)?
+    let (n, small) = compact_head(r.source, mut r.at)?
     if width == 0 || width > 67 || n > width {
         return Error(Overflow)
     }
@@ -477,6 +470,10 @@ pub fn put_compact(mut w: Writer, x: u64) -> Result[(), Error] {
     if x < 64 {
         return put_integer(mut w, (int.truncate(x << 2) : u8))
     }
+    put_multi(mut w, x)
+}
+
+fn put_multi(mut w: Writer, x: u64) -> Result[(), Error] {
     if x < 16384 {
         return put_integer(mut w, (int.truncate((x << 2) | 1) : u16))
     }
@@ -540,9 +537,6 @@ pub fn put_compact_bytes(mut w: Writer, raw: Bytes, width: u64) -> Result[(), Er
 }
 
 fn put_wide(mut w: Writer, low: u64, high: u64) -> Result[(), Error] {
-    if high == 0 {
-        return put_compact(mut w, low)
-    }
     let n: u64 = 16 - int.widen(int.leading_zeros(high) >> 3)
     if n + 1 > w.remaining {
         return Error(ByteLimit)
@@ -593,8 +587,14 @@ pub fn array[T](
     check_count(r, n)?
     let mut xs: List[T] = list.new()
     let half_width = std.order.max(1u64, (bytes[T] + 1) / 2)
-    if n > 4 && n <= (list.len(r.data) - r.at) / half_width {
-        let _ = list.try_reserve(mut xs, n)
+    let room = (list.len(r.source.data) - r.at) / half_width
+    let reserve = if n <= room {
+        n
+    } else {
+        int.div_ceil(n, 2)
+    }
+    if reserve > 4 && reserve <= room {
+        let _ = list.try_reserve(mut xs, reserve)
     }
     for _ in 0u64 .. n {
         enter(mut r.budget)?
@@ -727,15 +727,14 @@ fn from_words(low: u64, high: u64) -> Inline[u8, 16] noalloc {
     le
 }
 
-fn load_words(data: Bytes, mut at: u64, bytes_max: u64) -> Result[Inline[u8, 16], Error] noalloc {
-    if list.len(data) - at < 16 {
-        Error(refusal(at, bytes_max, 16))
-    } else {
-        let low: u64 = list.word_le(data, at)
-        let high: u64 = list.word_le(data, at + 8)
-        at += 16
-        Ok(from_words(low, high))
+fn load_words(mut r: Reader {input, mut cursor}) -> Result[Inline[u8, 16], Error] noalloc {
+    if list.len(r.source.data) - r.at < 16 {
+        return Error(refusal(r.at, r.source.bytes_max, 16))
     }
+    let low: u64 = list.word_le(r.source.data, r.at)
+    let high: u64 = list.word_le(r.source.data, r.at + 8)
+    r.at += 16
+    Ok(from_words(low, high))
 }
 
 fn put_words(mut w: Writer, x: Inline[u8, 16]) -> Result[(), Error] {
@@ -751,7 +750,7 @@ fn put_words(mut w: Writer, x: Inline[u8, 16]) -> Result[(), Error] {
 }
 
 pub fn read_u128(mut r: Reader {input, mut cursor}) -> Result[U128, Error] noalloc {
-    Ok(U128(le: load_words(r.data, mut r.at, r.bytes_max)?))
+    Ok(U128(le: load_words(mut r)?))
 }
 
 pub fn put_u128(mut w: Writer, x: U128) -> Result[(), Error] {
@@ -759,7 +758,12 @@ pub fn put_u128(mut w: Writer, x: U128) -> Result[(), Error] {
 }
 
 pub fn put_compact_u128(mut w: Writer, x: U128) -> Result[(), Error] {
-    put_wide(mut w, inline.word_le(x.le, 0), inline.word_le(x.le, 8))
+    let low: u64 = inline.word_le(x.le, 0)
+    let high: u64 = inline.word_le(x.le, 8)
+    if high == 0 {
+        return put_compact(mut w, low)
+    }
+    put_wide(mut w, low, high)
 }
 
 pub type U256 {
@@ -780,7 +784,7 @@ pub type I128 {
 }
 
 pub fn read_i128(mut r: Reader {input, mut cursor}) -> Result[I128, Error] noalloc {
-    Ok(I128(le: load_words(r.data, mut r.at, r.bytes_max)?))
+    Ok(I128(le: load_words(mut r)?))
 }
 
 pub fn put_i128(mut w: Writer, x: I128) -> Result[(), Error] {

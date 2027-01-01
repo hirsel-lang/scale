@@ -399,6 +399,73 @@ fn compact_cuts(input: Bytes, raw: Bytes) {
 }
 
 @test
+fn compact_sequence_at_offsets() {
+    let wire: Bytes = [
+        252,
+        15,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        31,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        1,
+        1,
+    ]
+    let cap = scale.Limits(bytes_max: list.len(wire), items: 1, depth: 1)
+    let mut r = scale.reader(wire, cap)
+    assert(scale.compact(mut r) == Ok(63))
+    assert(scale.compact(mut r) == Ok(0x07060504030201))
+    assert(wide(mut r) == Ok([8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 0, 0, 0, 0, 0]))
+    assert(scale.compact(mut r) == Ok(64))
+    assert(scale.position(r) == list.len(wire))
+}
+
+@test
+fn compact_refusal_order() {
+    let cap = scale.Limits(bytes_max: 2, items: 1, depth: 1)
+    assert(scale.decode([2], cap, wide) == Error(Truncated))
+    assert(scale.decode([2, 0], cap, wide) == Error(ByteLimit))
+    assert(scale.decode([3], cap, narrow) == Error(ByteLimit))
+    assert(scale.decode([23], cap, narrow) == Error(Overflow))
+    assert(scale.decode([55], cap, wide) == Error(Overflow))
+    let four = scale.Limits(bytes_max: 4, items: 1, depth: 1)
+    assert(scale.decode([2, 0], four, narrow) == Error(Truncated))
+    assert(scale.decode([3, 0, 0, 0], four, narrow) == Error(ByteLimit))
+    assert(scale.decode([23, 0, 0, 0], four, narrow) == Error(Overflow))
+    assert(scale.decode([55, 0, 0, 0], four, wide) == Error(Overflow))
+}
+
+fn nonces(mut r: scale.Reader) -> Result[List[u64], scale.Error] {
+    scale.sequence(mut r, scale.compact)
+}
+
+@test
+fn compact_list_limits() {
+    let wire: Bytes = [36, 1, 1, 5, 1, 9, 1, 13, 1, 17, 1, 21, 1, 25, 1, 29, 1, 2, 0, 1, 0]
+    let mut cap = scale.Limits(bytes_max: 21, items: 10, depth: 2)
+    assert(scale.decode(wire, cap, nonces) == Ok([64, 65, 66, 67, 68, 69, 70, 71, 16384]))
+    cap.items = 9
+    assert(scale.decode(wire, cap, nonces) == Error(ItemLimit))
+    cap.items = 10
+    cap.bytes_max = 20
+    assert(scale.decode(wire, cap, nonces) == Error(ByteLimit))
+}
+
+@test
 fn compact_canonical_sweep() {
     // Two-byte mode: every first byte with mode bits 01, every second byte.
     for lo in 0u64 .. 64 {
