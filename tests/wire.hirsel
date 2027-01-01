@@ -132,6 +132,36 @@ fn exact_limits() {
     )
 }
 
+@test
+fn borrowed_spans_survive_cursor_advances() {
+    let mut wire: Bytes = [42, 17, 1, 1, 1, 2, 88, 91]
+    list.fill(mut wire, 16, 255)
+    for end in [8u64, 24u64] {
+        let cap = scale.Limits(bytes_max: end, items: 1, depth: 1)
+        let mut r = scale.reader(wire, cap)
+        let Ok(first) = scale.span(mut r, 2) else {
+            fail("missing prefix")
+        }
+        assert(scale.compact(mut r) == Ok(64))
+        assert(scale.boolean(mut r) == Ok(true))
+        assert(scale.option_bool(mut r) == Ok(Some(false)))
+        let Ok(last) = scale.span(mut r, 2) else {
+            fail("missing suffix")
+        }
+        assert(first == [42, 17] && last == [88, 91])
+        assert(scale.position(r) == 8)
+        if end == 8 {
+            assert(scale.tag(mut r) == Error(ByteLimit))
+        } else {
+            let Ok(x) = scale.read_u128(mut r) else {
+                fail("missing wide word")
+            }
+            assert(inline.as_list(x.le) == list.slice(wire, 8, 24))
+            assert(scale.position(r) == end)
+        }
+    }
+}
+
 fn maybe_bytes(mut r: scale.Reader) -> Result[Option[Bytes], scale.Error] {
     scale.optional(mut r, scale.blob)
 }
@@ -477,8 +507,19 @@ fn tag_domains() {
     let cap = scale.limits()
     for b in 0u64 .. 256 {
         let data: Bytes = [int.narrow(b)]
-        assert(result.is_ok(scale.decode(data, cap, scale.boolean)) == (b < 2))
-        assert(result.is_ok(scale.decode(data, cap, scale.option_bool)) == (b < 3))
+        let flag: Result[bool, scale.Error] = match b {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Error(Invalid),
+        }
+        let optional: Result[Option[bool], scale.Error] = match b {
+            0 => Ok(None),
+            1 => Ok(Some(true)),
+            2 => Ok(Some(false)),
+            _ => Error(Invalid),
+        }
+        assert(scale.decode(data, cap, scale.boolean) == flag)
+        assert(scale.decode(data, cap, scale.option_bool) == optional)
         assert(result.is_ok(scale.decode(data, cap, unit_option)) == (b < 2))
         assert(result.is_ok(scale.decode(data, cap, unit_outcome)) == (b < 2))
     }
