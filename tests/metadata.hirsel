@@ -187,10 +187,28 @@ fn static_and_dynamic_scalars() {
     assert(scale.encode(s, cap, generated.write_10) == Ok([8, 195, 169]))
 }
 
+fn bit_seq_nodes(
+    take order_path: List[String],
+    take order_shape: scale_info.Shape,
+) -> List[scale_info.Node] {
+    [
+        scale_info.Node(id: 0, path: [], params: [], shape: Primitive(3), docs: []),
+        scale_info.Node(
+            id: 1,
+            path: take order_path,
+            params: [],
+            shape: take order_shape,
+            docs: [],
+        ),
+        scale_info.Node(id: 2, path: [], params: [], shape: BitSequence(0, 1), docs: []),
+    ]
+}
+
 @test
 fn bit_sequences() {
     let cap = scale.limits()
     let g = graph()
+    assert(scale_info.bit_order(scale_info.types(g), 7) == Ok(Lsb0))
     let a = result.unwrap(scale.decode([20, 13], cap, generated.read_8))
     let b = result.unwrap(scale.decode([20, 176], cap, generated.read_8))
     let expected: List[bool] = [true, false, true, true, false]
@@ -201,6 +219,53 @@ fn bit_sequences() {
     assert(scale.encode(a, cap, generated.write_8) == Ok([20, 13]))
     assert(scale_info.walk(g, 8, [20, 13], cap, ignore) == Ok(()))
     assert(scale_info.walk(g, 8, [2, 0, 0, 128], cap, ignore) == Error(Overflow))
+    // Qualified Lsb0 and Msb0 unit-composite order markers validate and generate.
+    let lsb = result
+        .unwrap(scale_info.validate(bit_seq_nodes(["bitvec", "order", "Lsb0"], Composite([]))))
+    assert(scale_info.bit_order(scale_info.types(lsb), 1) == Ok(Lsb0))
+    assert(result.is_ok(scale_gen.generate(lsb)))
+    let msb = result
+        .unwrap(scale_info.validate(bit_seq_nodes(["bitvec", "order", "Msb0"], Composite([]))))
+    assert(scale_info.bit_order(scale_info.types(msb), 1) == Ok(Msb0))
+    assert(result.is_ok(scale_gen.generate(msb)))
+    // Invalid bit order markers are refused with BadType.
+    assert(
+        result
+            .err(scale_info
+            .validate(bit_seq_nodes(["bitvec", "order", "LocalBits"], Composite([]))))
+            == Some(BadType),
+    )
+    assert(result.err(scale_info.validate(bit_seq_nodes([], Composite([])))) == Some(BadType))
+    assert(result.err(scale_info.validate(bit_seq_nodes(["Lsb0"], Tuple([])))) == Some(BadType))
+    assert(result.err(scale_info.validate(bit_seq_nodes(["Lsb0"], Primitive(3)))) == Some(BadType))
+    assert(
+        result
+            .err(scale_info
+            .validate(bit_seq_nodes(
+            ["Lsb0"],
+            Composite([scale_info.Field(name: None, id: 0, type_name: None, docs: [])]),
+        )))
+            == Some(BadType),
+    )
+    // Order pointing at the store primitive or at the BitSequence itself is refused.
+    assert(
+        result
+            .err(scale_info
+            .validate([
+            scale_info.Node(id: 0, path: [], params: [], shape: Primitive(3), docs: []),
+            scale_info.Node(id: 1, path: [], params: [], shape: BitSequence(0, 0), docs: []),
+        ]))
+            == Some(BadType),
+    )
+    assert(
+        result
+            .err(scale_info
+            .validate([
+            scale_info.Node(id: 0, path: [], params: [], shape: Primitive(3), docs: []),
+            scale_info.Node(id: 1, path: [], params: [], shape: BitSequence(0, 1), docs: []),
+        ]))
+            == Some(BadType),
+    )
 }
 
 @test

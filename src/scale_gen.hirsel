@@ -146,8 +146,11 @@ fn definition(mut out: String, g: scale_info.Registry, id: u64) -> Result[(), sc
             emit(mut c.read, "(value: scale.compact_bytes(mut r,#)?))", width)
             emit(mut c.write, "scale.put_compact_bytes(mut w,x.value,#)", width)
         },
-        BitSequence(store, _) => {
+        BitSequence(store, order) => {
             let width = scale_info.unsigned_width(nodes, store)?
+            let _ = scale_info.bit_order(nodes, order)?
+            // Wire encoding packs raw store words regardless of bit order; callers
+            // project individual bits with `scale.bit(..., msb, index)`.
             string.push(mut c.decl, " { value: scale.Bits }")
             emit(mut c.read, "(value: scale.bits(mut r,#)?))", width)
             emit(mut c.write, "scale.put_bits(mut w,x.value,#)", width)

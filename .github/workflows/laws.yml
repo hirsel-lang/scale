@@ -19,7 +19,7 @@ jobs:
       seed: bootstrap-de549aea
       seed-sha256: f5fd260944fcc4983cb5f7dc2e37b1dd50940adbcf2d210cf785aa9cec512a1c
       # Tests run in fresh directories, so the suite reads its corpus through a bound fixture.
-      tests: . --grant Fs --fixture tests=tests
+      tests: . --grant ReadOnlyDir=tests --fixture tests=tests
       required: |
         hirsel.ai/scale@1/wire/flags
         hirsel.ai/scale@1/wire/canonical
@@ -40,6 +40,11 @@ jobs:
         hirsel.ai/scale@1/wire/parity_compact_by_width
         hirsel.ai/scale@1/wire/parity_compact_overlaps
         hirsel.ai/scale@1/wire/parity_values
+        hirsel.ai/scale@1/wire/array_writer_preserves_order_capacity_and_limits
+        hirsel.ai/scale@1/wire/borrowed_spans_survive_cursor_advances
+        hirsel.ai/scale@1/wire/compact_list_limits
+        hirsel.ai/scale@1/wire/compact_refusal_order
+        hirsel.ai/scale@1/wire/compact_sequence_at_offsets
         hirsel.ai/scale@1/metadata/portable_registry
         hirsel.ai/scale@1/metadata/malformed_graphs
         hirsel.ai/scale@1/metadata/recursive_values
@@ -57,4 +62,4 @@ jobs:
         hirsel.ai/scale@1/metadata/scale_info_compact_targets
         hirsel.ai/scale@1/fixture/generator_reproduces_fixture
       floors: >-
-        {". --grant Fs --fixture tests=tests": 35}
+        {". --grant ReadOnlyDir=tests --fixture tests=tests": 40}

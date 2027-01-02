@@ -137,6 +137,8 @@ pub fn decode_prefix(input: Bytes, cap: scale.Limits) -> Result[(Registry, u64),
     scale.decode_prefix(input, cap, registry)
 }
 
+pub type BitOrder: key = Lsb0 | Msb0
+
 pub fn unsigned_width(nodes: List[Node], id: u64) -> Result[u64, scale.Error] {
     if id >= list.len(nodes) {
         return Error(BadType)
@@ -147,6 +149,28 @@ pub fn unsigned_width(nodes: List[Node], id: u64) -> Result[u64, scale.Error] {
         }
     }
     Error(BadType)
+}
+
+/// Bit ordering marker referenced by a `BitSequence` type (`Lsb0` or `Msb0`).
+pub fn bit_order(nodes: List[Node], id: u64) -> Result[BitOrder, scale.Error] {
+    if id >= list.len(nodes) {
+        return Error(BadType)
+    }
+    let node = nodes[id]
+    let Composite(fields) = node.shape else {
+        return Error(BadType)
+    }
+    if !list.is_empty(fields) || list.is_empty(node.path) {
+        return Error(BadType)
+    }
+    let last = node.path[list.len(node.path) - 1]
+    if last == "Lsb0" {
+        Ok(Lsb0)
+    } else if last == "Msb0" {
+        Ok(Msb0)
+    } else {
+        Error(BadType)
+    }
 }
 
 fn check_fields(fields: List[Field], n: u64) -> Result[(), scale.Error] {
@@ -252,6 +276,7 @@ fn check_node(nodes: List[Node], i: u64, mut incoming: List[u64]) -> Result[bool
             if store >= n || order >= n {
                 return Error(BadType)
             }
+            let _ = bit_order(nodes, order)?
             if let Primitive(code) = nodes[store].shape {
                 if code >= 3 && code <= 6 {
                     return Ok(false)

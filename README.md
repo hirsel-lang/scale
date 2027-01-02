@@ -60,7 +60,8 @@ recursive descent. Zero-length arrays never visit their element. A compact
 target is an unsigned primitive, or a record or tuple whose only field is one,
 at any depth. `compact_width` gives its width in bytes. Other compact targets,
 including the unit type, are refused. Bit stores are unsigned primitives
-through u64. Bit order remains a type reference for the caller to interpret.
+through u64. Bit order is a unit composite whose path ends in `Lsb0` or
+`Msb0`, resolved by `bit_order`.
 
 `scale_info.walk` validates exactly one value and reports each completed
 field before its parent. The callback receives the encoded slice and an
@@ -89,7 +90,7 @@ ignoring the whitespace and trailing commas that `hirsel fmt` owns.
 ```sh
 hirsel fmt --check .
 hirsel check . --frozen
-hirsel test . --all --frozen --grant Fs --fixture tests=tests -j 2 --rerun
+hirsel test . --all --frozen --grant ReadOnlyDir=tests --fixture tests=tests -j 2 --rerun
 ```
 
 The wire fixtures follow [parity-scale-codec](https://github.com/paritytech/parity-scale-codec/tree/317a8327c4df489ff97d6a2a90a360c657478468)
